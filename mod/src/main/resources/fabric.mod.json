@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "id": "${mod_id}",
+  "version": "${version}",
+  "name": "${mod_name}",
+  "description": "End-to-end encrypted, per-key scoped Minecraft settings sync.",
+  "authors": [
+    "Q7"
+  ],
+  "contact": {
+    "homepage": "https://qloud.q7sa.net",
+    "sources": "https://github.com/Q7Sa/qloud-settings",
+    "issues": "https://github.com/Q7Sa/qloud-settings/issues"
+  },
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "net.q7sa.qloudsettings.QloudSettingsClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "fabric-api": "*",
+    "minecraft": "${mc_range}",
+    "java": ">=${java_version}"
+  }
+}

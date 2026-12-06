@@ -1,0 +1,51 @@
+package net.q7sa.qloudsettings.core.manifest;
+
+import net.q7sa.qloudsettings.core.crypto.VaultCrypto;
+import org.junit.jupiter.api.Test;
+
+import java.nio.charset.StandardCharsets;
+import java.security.KeyPair;
+import java.time.Instant;
+import java.util.Base64;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class ManifestVerifierTest {
+    @Test
+    void verifiesValidManifestAndRejectsTamperingRollbackAndExpiry() {
+        KeyPair primary = VaultCrypto.generateEd25519KeyPair();
+        KeyPair backup = VaultCrypto.generateEd25519KeyPair();
+        ManifestVerifier verifier = new ManifestVerifier(List.of(primary.getPublic(), backup.getPublic()));
+
+        String json = """
+                {
+                  "schema": 1,
+                  "serial": 42,
+                  "issued": "2026-12-06T00:00:00Z",
+                  "expires": "2027-03-06T00:00:00Z",
+                  "api": ["https://api.qloud.q7sa.net/v1"],
+                  "web": "https://app.qloud.q7sa.net",
+                  "status": "ok"
+                }
+                """;
+        byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
+        String sigB64 = Base64.getEncoder().encodeToString(VaultCrypto.signEd25519(backup.getPrivate(), bytes));
+
+        Instant now = Instant.parse("2026-12-10T00:00:00Z");
+        ManifestVerifier.VerifiedManifest verified = verifier.verify(bytes, sigB64, 41L, now);
+        assertEquals(42L, verified.manifest().serial());
+        assertEquals("https://api.qloud.q7sa.net/v1", verified.manifest().api().get(0));
+
+        // Rollback rejected
+        assertThrows(SecurityException.class, () -> verifier.verify(bytes, sigB64, 43L, now));
+
+        // Expired rejected
+        Instant afterExpiry = Instant.parse("2027-04-01T00:00:00Z");
+        assertThrows(SecurityException.class, () -> verifier.verify(bytes, sigB64, 42L, afterExpiry));
+
+        // Tampered payload rejected
+        byte[] tampered = json.replace("api.qloud.q7sa.net", "evil.example.com").getBytes(StandardCharsets.UTF_8);
+        assertThrows(SecurityException.class, () -> verifier.verify(tampered, sigB64, 42L, now));
+    }
+}

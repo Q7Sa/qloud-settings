@@ -1,0 +1,24 @@
+name: Fabric Version Poll
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+jobs:
+  check-fabric-meta:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check latest stable Minecraft and Fabric versions
+        shell: bash
+        run: |
+          LATEST_MC=$(curl -fsSL https://meta.fabricmc.net/v2/versions/game | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.find(x=>x.stable).version)")
+          LATEST_LOADER=$(curl -fsSL https://meta.fabricmc.net/v2/versions/loader | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.find(x=>x.stable).version)")
+          echo "Latest stable Minecraft: $LATEST_MC"
+          echo "Latest stable Fabric Loader: $LATEST_LOADER"
+          if [ ! -d "mod/versions/$LATEST_MC" ]; then
+            echo "::notice::New Minecraft release $LATEST_MC detected (not yet in mod/versions/). Copy latest Stonecutter node, run :core:diffRegistry against its generated options.txt, and open a PR."
+          fi

@@ -1,0 +1,40 @@
+# Gradle & Java
+.gradle/
+build/
+out/
+*.iml
+.idea/
+.classpath
+.project
+.settings/
+*.hprof
+*.log
+mod/run/
+mod/versions/*/run/
+mod/versions/*/build/
+mod/core/build/
+
+# Node / Web / Server
+node_modules/
+dist/
+.svelte-kit/
+.output/
+
+# Secrets & local environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.sig.private
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+.vscode/
+
+# Local agent-to-agent coordination (Claude <-> Gemini)
+.collab/

@@ -1,0 +1,12 @@
+version:3955
+# preserved malformed/comment line without colon
+autoJump:false
+lastServer:2001:db8::1:25565
+soundDevice:OpenAL Soft on USB:Audio (Device #1)
+resourcePacks:["vanilla","file/my:pack.zip"]
+fov:0.0
+renderDistance:12
+moddedUnknownKey:custom_value:with:colons
+emptyValueKey:
+
+key_key.example.mod_action:key.keyboard.v

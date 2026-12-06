@@ -1,0 +1,49 @@
+{
+  "cases": [
+    {
+      "name": "clean-non-overlapping-global-merge",
+      "scopes": ["global"],
+      "base": "fov:0.0\nmouseSensitivity:0.5\nrenderDistance:12\n",
+      "local": "fov:0.2\nmouseSensitivity:0.5\nrenderDistance:8\n",
+      "remote": "fov:0.0\nmouseSensitivity:0.75\nrenderDistance:24\n",
+      "expectedValues": {
+        "fov": "0.2",
+        "mouseSensitivity": "0.75",
+        "renderDistance": "8"
+      },
+      "expectedConflicts": []
+    },
+    {
+      "name": "identical-edit-on-both-sides-no-conflict",
+      "scopes": ["global"],
+      "base": "autoJump:true\ntoggleSprint:false\n",
+      "local": "autoJump:false\ntoggleSprint:false\n",
+      "remote": "autoJump:false\ntoggleSprint:true\n",
+      "expectedValues": {
+        "autoJump": "false",
+        "toggleSprint": "true"
+      },
+      "expectedConflicts": []
+    },
+    {
+      "name": "divergent-edit-on-same-key-reports-conflict-keeps-local",
+      "scopes": ["global"],
+      "base": "fov:0.0\nshowSubtitles:false\n",
+      "local": "fov:0.3\nshowSubtitles:false\n",
+      "remote": "fov:-0.2\nshowSubtitles:true\n",
+      "expectedValues": {
+        "fov": "0.3",
+        "showSubtitles": "true"
+      },
+      "expectedConflicts": [
+        {
+          "key": "fov",
+          "baseValue": "0.0",
+          "localValue": "0.3",
+          "remoteValue": "-0.2",
+          "scope": "global"
+        }
+      ]
+    }
+  ]
+}

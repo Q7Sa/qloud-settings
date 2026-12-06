@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "serial": 1,
+  "issued": "2026-12-06T00:00:00Z",
+  "expires": "2027-03-06T00:00:00Z",
+  "api": [
+    "https://api.qloud.q7sa.net/v1"
+  ],
+  "web": "https://app.qloud.q7sa.net",
+  "status": "ok",
+  "message": null,
+  "minModVersion": "0.1.0",
+  "donateUrl": "https://ko-fi.com/q7sa",
+  "registryUrl": "https://raw.githubusercontent.com/Q7Sa/qloud-settings/main/registry/known-mods.json",
+  "registrySha256": "update-on-publish"
+}

@@ -1,0 +1,344 @@
+{
+  "schemaVersion": 1,
+  "secretKeyPatterns": [
+    "token",
+    "secret",
+    "apikey",
+    "api_key",
+    "password",
+    "passwd",
+    "webhook",
+    "auth_key",
+    "authkey",
+    "hypixel_key",
+    "session_id",
+    "private_key"
+  ],
+  "blockedPaths": [
+    "kubejs",
+    "scripts",
+    "mods",
+    "saves",
+    "crash-reports",
+    "logs",
+    "libraries"
+  ],
+  "blockedExtensions": [
+    ".jar",
+    ".class",
+    ".exe",
+    ".dll",
+    ".so",
+    ".dylib",
+    ".sh",
+    ".bat",
+    ".cmd",
+    ".ps1",
+    ".js",
+    ".ts",
+    ".py"
+  ],
+  "mods": {
+    "sodium": {
+      "name": "Sodium",
+      "tier": "golden",
+      "configPath": "config/sodium-options.json",
+      "format": "json",
+      "stripKeys": [],
+      "description": "Deep integration with tailored video, quality, and performance controls.",
+      "controls": [
+        {
+          "section": "Quality",
+          "keyPath": "quality.weather_quality",
+          "label": "Weather Quality",
+          "description": "Controls rain and snow rendering fidelity.",
+          "type": "enum",
+          "options": ["DEFAULT", "FAST", "FANCY"],
+          "defaultValue": "DEFAULT"
+        },
+        {
+          "section": "Quality",
+          "keyPath": "quality.leaves_quality",
+          "label": "Leaves Quality",
+          "description": "Controls leaf transparency mode.",
+          "type": "enum",
+          "options": ["DEFAULT", "FAST", "FANCY"],
+          "defaultValue": "DEFAULT"
+        },
+        {
+          "section": "Quality",
+          "keyPath": "quality.enable_vignette",
+          "label": "Vignette",
+          "description": "Darkens screen corners in low light.",
+          "type": "toggle",
+          "defaultValue": "true"
+        },
+        {
+          "section": "Performance",
+          "keyPath": "performance.chunk_builder_threads",
+          "label": "Chunk Builder Threads",
+          "description": "Number of background chunk meshing threads (0 = auto).",
+          "type": "slider",
+          "min": 0,
+          "max": 16,
+          "step": 1,
+          "defaultValue": "0"
+        },
+        {
+          "section": "Performance",
+          "keyPath": "performance.use_block_face_culling",
+          "label": "Block Face Culling",
+          "description": "Skips hidden block faces to boost FPS.",
+          "type": "toggle",
+          "defaultValue": "true"
+        },
+        {
+          "section": "Performance",
+          "keyPath": "performance.use_entity_culling",
+          "label": "Entity Culling",
+          "description": "Skips rendering entities outside visible chunks.",
+          "type": "toggle",
+          "defaultValue": "true"
+        }
+      ]
+    },
+    "iris": {
+      "name": "Iris Shaders",
+      "tier": "golden",
+      "configPath": "config/iris.properties",
+      "format": "properties",
+      "stripKeys": [],
+      "description": "Tailored controls for shader toggle, active shader pack, and shadow distance.",
+      "controls": [
+        {
+          "section": "Shaders",
+          "keyPath": "enableShaders",
+          "label": "Enable Shaders",
+          "description": "Master toggle for Iris shader pipeline.",
+          "type": "toggle",
+          "defaultValue": "true"
+        },
+        {
+          "section": "Shaders",
+          "keyPath": "allowUnknownShaders",
+          "label": "Allow Unknown Shaders",
+          "description": "Allow loading shader packs without compatibility metadata.",
+          "type": "toggle",
+          "defaultValue": "false"
+        },
+        {
+          "section": "Performance",
+          "keyPath": "maxShadowRenderDistance",
+          "label": "Max Shadow Distance",
+          "description": "Maximum chunk distance used by shader shadow maps.",
+          "type": "slider",
+          "min": 4,
+          "max": 32,
+          "step": 1,
+          "defaultValue": "16"
+        }
+      ]
+    },
+    "modmenu": {
+      "name": "Mod Menu",
+      "tier": "golden",
+      "configPath": "config/modmenu.json",
+      "format": "json",
+      "stripKeys": [],
+      "description": "Custom controls for mod list sorting, library visibility, and button layout.",
+      "controls": [
+        {
+          "section": "Display",
+          "keyPath": "sorting",
+          "label": "Sort Order",
+          "description": "How installed mods are ordered in Mod Menu.",
+          "type": "enum",
+          "options": ["ascending", "descending"],
+          "defaultValue": "ascending"
+        },
+        {
+          "section": "Display",
+          "keyPath": "show_libraries",
+          "label": "Show Libraries",
+          "description": "Display internal library mods in the list.",
+          "type": "toggle",
+          "defaultValue": "false"
+        },
+        {
+          "section": "Display",
+          "keyPath": "count_children",
+          "label": "Count Child Mods",
+          "description": "Include nested child mods in the badge count.",
+          "type": "toggle",
+          "defaultValue": "true"
+        },
+        {
+          "section": "Buttons",
+          "keyPath": "mods_button_style",
+          "label": "Mods Button Style",
+          "description": "Placement and style of the Mods button.",
+          "type": "enum",
+          "options": ["classic", "replace_realms", "shrink", "icon"],
+          "defaultValue": "classic"
+        }
+      ]
+    },
+    "voicechat": {
+      "name": "Simple Voice Chat",
+      "tier": "golden",
+      "configPath": "config/voicechat/voicechat-client.properties",
+      "format": "properties",
+      "stripKeys": ["secret", "group_password"],
+      "description": "Deep audio controls with automatic stripping of voice group passwords and secrets.",
+      "controls": [
+        {
+          "section": "Audio",
+          "keyPath": "voice_chat_volume",
+          "label": "Voice Chat Volume",
+          "description": "Master playback volume for other players.",
+          "type": "slider",
+          "min": 0,
+          "max": 2,
+          "step": 0.05,
+          "defaultValue": "1.0"
+        },
+        {
+          "section": "Microphone",
+          "keyPath": "microphone_activation_type",
+          "label": "Activation Mode",
+          "description": "Push-to-talk or automatic voice activation.",
+          "type": "enum",
+          "options": ["PTT", "VOICE"],
+          "defaultValue": "PTT"
+        },
+        {
+          "section": "Microphone",
+          "keyPath": "voice_activation_threshold",
+          "label": "Voice Threshold (dB)",
+          "description": "Sensitivity threshold for voice activation.",
+          "type": "slider",
+          "min": -127,
+          "max": 0,
+          "step": 1,
+          "defaultValue": "-50"
+        },
+        {
+          "section": "Microphone",
+          "keyPath": "denoiser",
+          "label": "RNNoise Denoiser",
+          "description": "Suppresses background microphone noise.",
+          "type": "toggle",
+          "defaultValue": "true"
+        }
+      ]
+    },
+    "zoomify": {
+      "name": "Zoomify",
+      "tier": "golden",
+      "configPath": "config/zoomify.json",
+      "format": "json",
+      "stripKeys": [],
+      "description": "Smooth zoom curve, scroll zoom, and sensitivity scaling controls.",
+      "controls": [
+        {
+          "section": "Zoom Behavior",
+          "keyPath": "initialZoom",
+          "label": "Initial Zoom",
+          "description": "Starting magnification level when pressing zoom.",
+          "type": "slider",
+          "min": 1,
+          "max": 10,
+          "step": 1,
+          "defaultValue": "4"
+        },
+        {
+          "section": "Zoom Behavior",
+          "keyPath": "zoomInTime",
+          "label": "Zoom-In Speed (ticks)",
+          "description": "Animation duration when zooming in.",
+          "type": "slider",
+          "min": 1,
+          "max": 40,
+          "step": 1,
+          "defaultValue": "10"
+        },
+        {
+          "section": "Zoom Behavior",
+          "keyPath": "scrollZoom",
+          "label": "Scroll Wheel Zoom",
+          "description": "Adjust zoom magnification dynamically with scroll wheel.",
+          "type": "toggle",
+          "defaultValue": "true"
+        },
+        {
+          "section": "Camera",
+          "keyPath": "relativeSensitivity",
+          "label": "Relative Sensitivity (%)",
+          "description": "Mouse sensitivity reduction while zoomed in.",
+          "type": "slider",
+          "min": 0,
+          "max": 100,
+          "step": 5,
+          "defaultValue": "100"
+        }
+      ]
+    },
+    "appleskin": {
+      "name": "AppleSkin",
+      "tier": "golden",
+      "configPath": "config/appleskin.json5",
+      "format": "json5",
+      "stripKeys": [],
+      "description": "Tailored HUD overlay toggles for saturation, exhaustion, and food tooltips.",
+      "controls": [
+        {
+          "section": "HUD Overlays",
+          "keyPath": "showFoodValuesInTooltip",
+          "label": "Food Values in Tooltip",
+          "description": "Show hunger and saturation values on food item tooltips.",
+          "type": "toggle",
+          "defaultValue": "true"
+        },
+        {
+          "section": "HUD Overlays",
+          "keyPath": "showSaturationHudOverlay",
+          "label": "Saturation HUD Overlay",
+          "description": "Render yellow saturation outlines on the hunger bar.",
+          "type": "toggle",
+          "defaultValue": "true"
+        },
+        {
+          "section": "HUD Overlays",
+          "keyPath": "showFoodHealthHudOverlay",
+          "label": "Health Gain Preview",
+          "description": "Flash predicted health regeneration while holding food.",
+          "type": "toggle",
+          "defaultValue": "true"
+        },
+        {
+          "section": "HUD Overlays",
+          "keyPath": "showFoodExhaustionHudUnderlay",
+          "label": "Exhaustion Underlay",
+          "description": "Display current exhaustion progress behind the hunger bar.",
+          "type": "toggle",
+          "defaultValue": "true"
+        }
+      ]
+    },
+    "kubejs": {
+      "name": "KubeJS",
+      "tier": "dirt",
+      "reason": "Executable JavaScript scripts under kubejs/ are blocked for security and are not portable settings."
+    },
+    "crafttweaker": {
+      "name": "CraftTweaker",
+      "tier": "dirt",
+      "reason": "Executable ZenScript recipe/behavior scripts cannot be synced safely as client settings."
+    },
+    "optifabric": {
+      "name": "OptiFabric",
+      "tier": "dirt",
+      "reason": "Uses non-standard legacy OptiFine file storage outside Fabric config conventions."
+    }
+  }
+}

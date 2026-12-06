@@ -1,0 +1,75 @@
+package net.q7sa.qloudsettings.core.storage;
+
+import net.q7sa.qloudsettings.core.registry.SettingScope;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class StorageAndBackupTest {
+    @TempDir
+    Path tempDir;
+
+    @Test
+    void atomicWriteReplacesTargetWithoutLeavingTempFiles() throws IOException {
+        Path target = tempDir.resolve("nested/options.txt");
+        AtomicFileWriter.writeString(target, "fov:0.0\n");
+        AtomicFileWriter.writeString(target, "fov:0.5\n");
+
+        assertEquals("fov:0.5\n", Files.readString(target));
+        try (var stream = Files.list(target.getParent())) {
+            List<Path> files = stream.toList();
+            assertEquals(1, files.size());
+            assertEquals("options.txt", files.get(0).getFileName().toString());
+        }
+    }
+
+    @Test
+    void pathSafetyRejectsTraversalExecutablesAndOversizedFiles() throws IOException {
+        assertThrows(IllegalArgumentException.class, () -> PathSafety.resolveSafeRelative(tempDir, "../evil.txt"));
+        assertThrows(IllegalArgumentException.class, () -> PathSafety.resolveSafeRelative(tempDir, "config/../../etc/passwd"));
+        assertThrows(IllegalArgumentException.class, () -> PathSafety.resolveSafeRelative(tempDir, "/abs/path.json"));
+        assertThrows(IllegalArgumentException.class, () -> PathSafety.resolveSafeRelative(tempDir, "kubejs/client_scripts/a.js"));
+        assertThrows(IllegalArgumentException.class, () -> PathSafety.resolveSafeRelative(tempDir, "config/plugin.jar"));
+        assertThrows(IllegalArgumentException.class, () -> PathSafety.validatePayloadSize(new byte[PathSafety.MAX_SYNCED_FILE_BYTES + 1]));
+
+        Path ok = PathSafety.resolveSafeRelative(tempDir, "config/sodium-options.json");
+        assertTrue(ok.startsWith(tempDir.toRealPath()));
+    }
+
+    @Test
+    void backupStoreRotatesAtTenAndProfileStorePersistsSnapshots() throws IOException, InterruptedException {
+        LocalBackupStore backups = LocalBackupStore.forGameDir(tempDir);
+        for (int i = 0; i < 13; i++) {
+            backups.createBackup("save-" + i, "fov:0." + i + "\n", Map.of());
+            Thread.sleep(2);
+        }
+        List<LocalBackupStore.BackupEntry> list = backups.listBackups();
+        assertEquals(LocalBackupStore.MAX_BACKUPS, list.size());
+        assertEquals("save-12", list.get(0).reason());
+
+        LocalProfileStore profiles = LocalProfileStore.forGameDir(tempDir);
+        LocalProfile saved = profiles.saveSnapshot(
+                null,
+                "PvP Arena",
+                "Low particles & high FOV",
+                4850,
+                Map.of("fov", "0.35", "autoJump", "false"),
+                Map.of("guiScale", SettingScope.PER_DEVICE),
+                Map.of("config/sodium-options.json", "{}"),
+                Map.of("sodium", "0.6.0"),
+                "Initial capture"
+        );
+        LocalProfile reloaded = profiles.getProfile(saved.id()).orElseThrow();
+        assertEquals("PvP Arena", reloaded.name());
+        assertEquals("0.35", reloaded.settings().get("fov"));
+        assertEquals(SettingScope.PER_DEVICE, reloaded.scopeOverrides().get("guiScale"));
+        assertEquals(1, reloaded.history().size());
+    }
+}

@@ -1,0 +1,71 @@
+package net.q7sa.qloudsettings.ui;
+
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.network.chat.Component;
+import net.q7sa.qloudsettings.compat.McCompat;
+import net.q7sa.qloudsettings.service.QloudService;
+
+import java.io.IOException;
+
+/**
+ * Shown once on first launch to explain local-first behavior and zero unsolicited network traffic.
+ */
+public final class QloudFirstLaunchScreen extends AnimatedQloudScreen {
+    private final QloudService service;
+
+    public QloudFirstLaunchScreen(Screen parent, QloudService service) {
+        super(Component.translatable("qloudsettings.first_launch.title"), parent);
+        this.service = service;
+    }
+
+    @Override
+    protected void init() {
+        super.init();
+        int cardW = Math.min(380, width - 40);
+        int cardH = 196;
+        int x = (width - cardW) / 2;
+        int y = (height - cardH) / 2;
+
+        addQloudWidget(McCompat.createButton(
+                x + 20, y + cardH - 36, (cardW - 52) / 2, 22,
+                Component.translatable("qloudsettings.first_launch.continue_offline"),
+                () -> {
+                    markSeen();
+                    onClose();
+                }
+        ));
+        addQloudWidget(McCompat.createButton(
+                x + 32 + (cardW - 52) / 2, y + cardH - 36, (cardW - 52) / 2, 22,
+                Component.translatable("qloudsettings.first_launch.open_hub"),
+                () -> {
+                    markSeen();
+                    McCompat.setScreen(new QloudMainScreen(parent, service));
+                }
+        ));
+    }
+
+    private void markSeen() {
+        try {
+            service.updateConfig(service.config().withFirstLaunchCompleted(true));
+        } catch (IOException ignored) {
+        }
+    }
+
+    @Override
+    protected void renderContent(UiCanvas canvas, int mouseX, int mouseY, float dtSeconds) {
+        int cardW = Math.min(380, width - 40);
+        int cardH = 196;
+        int x = (width - cardW) / 2;
+        int y = (height - cardH) / 2 + slideOffsetY();
+
+        canvas.fillCard(x, y, cardW, cardH, 0xF0111827, 0xFF38BDF8, 0xFF38BDF8);
+        canvas.drawCenteredText(Component.translatable("qloudsettings.first_launch.title"), width / 2, y + 16, 0xFFF8FAFC);
+
+        int ty = y + 40;
+        canvas.drawText(Component.translatable("qloudsettings.first_launch.line1"), x + 20, ty, 0xFFE2E8F0);
+        canvas.drawText(Component.translatable("qloudsettings.first_launch.line2"), x + 20, ty + 18, 0xFF94A3B8);
+        canvas.drawText(Component.translatable("qloudsettings.first_launch.line3"), x + 20, ty + 36, 0xFF94A3B8);
+        canvas.drawText(Component.translatable("qloudsettings.first_launch.line4"), x + 20, ty + 62, 0xFF2DD4BF);
+        canvas.drawText(Component.translatable("qloudsettings.first_launch.line5"), x + 20, ty + 82, 0xFFFBBF24);
+    }
+}

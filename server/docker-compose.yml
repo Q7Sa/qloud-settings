@@ -1,0 +1,36 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-qloud}
+      POSTGRES_USER: ${POSTGRES_USER:-qloud}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in environment}
+    volumes:
+      - qloud_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-qloud} -d ${POSTGRES_DB:-qloud}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PORT: 3000
+      DATABASE_URL: postgres://${POSTGRES_USER:-qloud}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-qloud}
+      TOKEN_SECRET: ${TOKEN_SECRET:?Set TOKEN_SECRET in environment}
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://app.qloud.q7sa.net}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://api.qloud.q7sa.net}
+      TRUST_PROXY: ${TRUST_PROXY:-true}
+    ports:
+      - "${API_BIND_PORT:-127.0.0.1:3000}:3000"
+
+volumes:
+  qloud_pg_data:

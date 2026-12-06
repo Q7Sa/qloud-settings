@@ -1,0 +1,33 @@
+{
+  "cases": [
+    {
+      "name": "global-scope-ignores-device-and-never-sync",
+      "scopes": ["global"],
+      "before": "version:3955\nfov:0.0\nmouseSensitivity:0.5\nrenderDistance:12\nlastServer:a.example.com:25565\nkey_key.sprint:key.keyboard.left.control\n",
+      "after": "version:4671\nfov:0.25\nmouseSensitivity:0.5\nrenderDistance:24\nlastServer:b.example.com:25565\nkey_key.sprint:key.keyboard.r\ntoggleSprint:true\n",
+      "expectedChanges": [
+        { "type": "modified", "key": "fov", "oldValue": "0.0", "newValue": "0.25", "scope": "global" },
+        { "type": "modified", "key": "key_key.sprint", "oldValue": "key.keyboard.left.control", "newValue": "key.keyboard.r", "scope": "global" },
+        { "type": "added", "key": "toggleSprint", "oldValue": null, "newValue": "true", "scope": "global" }
+      ]
+    },
+    {
+      "name": "all-syncable-includes-per-device-and-per-version",
+      "scopes": ["global", "per_device", "per_version"],
+      "before": "fov:0.0\nrenderDistance:12\nlastServer:one:25565\n",
+      "after": "fov:0.0\nrenderDistance:16\nlastServer:two:25565\n",
+      "expectedChanges": [
+        { "type": "modified", "key": "renderDistance", "oldValue": "12", "newValue": "16", "scope": "per_device" }
+      ]
+    },
+    {
+      "name": "removed-key-detected",
+      "scopes": ["global"],
+      "before": "fov:0.0\nautoJump:true\n",
+      "after": "fov:0.0\n",
+      "expectedChanges": [
+        { "type": "removed", "key": "autoJump", "oldValue": "true", "newValue": null, "scope": "global" }
+      ]
+    }
+  ]
+}
