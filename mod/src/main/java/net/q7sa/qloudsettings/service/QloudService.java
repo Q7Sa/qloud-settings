@@ -719,6 +719,21 @@ public final class QloudService {
         );
     }
 
+    public Path saveRecoveryKeyToFile(String recoveryKey) throws IOException {
+        if (recoveryKey == null || recoveryKey.isBlank()) {
+            throw new IllegalArgumentException("No recovery key to save.");
+        }
+        String home = System.getProperty("user.home", ".");
+        Path desktop = Path.of(home, "Desktop");
+        Path dir = Files.isDirectory(desktop) ? desktop : gameDir;
+        Path dest = dir.resolve("qloud-recovery-key.txt");
+        String content = "Qloud Settings Recovery Key (keep offline and private!)\n"
+                + "Account: " + (config.linkedAccountName() != null ? config.linkedAccountName() : "unknown") + "\n"
+                + "Recovery Key: " + recoveryKey.trim() + "\n";
+        AtomicFileWriter.writeString(dest, content);
+        return dest;
+    }
+
     public CompletableFuture<LinkOutcome> linkAccountAsync() {
         return CompletableFuture.supplyAsync(() -> {
             try {
@@ -765,12 +780,29 @@ public final class QloudService {
                 if (tokens.accountIsNew() && "trusted".equals(tokens.trust())) {
                     String vaultB64 = Base64.getEncoder().encodeToString(tempVaultKey);
                     String recoveryKey = VaultCrypto.encodeRecoveryKey(tempVaultKey);
-                    updateSecrets(new DeviceSecrets(vaultB64, privB64, pubB64, tokens.deviceToken(), tokens.refreshToken())
-                            .withIdentity(tokens.deviceId(), config.deviceName(), tokens.uuid(), tokens.username(), "trusted"));
-                    updateConfig(config.withCloudAccount(
-                            true, "trusted", tokens.deviceId(), config.deviceName(), tokens.uuid(), tokens.username()
-                    ));
-                    return new LinkOutcome(false, recoveryKey, fingerprint);
+                updateSecrets(new DeviceSecrets(vaultB64, privB64, pubB64, tokens.deviceToken(), tokens.refreshToken())
+                        .withIdentity(tokens.deviceId(), config.deviceName(), tokens.uuid(), tokens.username(), "trusted"));
+                updateConfig(config.withCloudAccount(
+                        true, "trusted", tokens.deviceId(), config.deviceName(), tokens.uuid(), tokens.username()
+                ).withActiveProfileId(DEFAULT_PROFILE_ID));
+
+                // Create and upload the default "My Settings" synced set automatically for 1-click setup (§3).
+                OptionsDocument current = readCurrentOptions();
+                LocalProfile baseline = captureSnapshotInternal(
+                        DEFAULT_PROFILE_ID, DEFAULT_PROFILE_NAME, "Passive cloud sync baseline", "Enabled Qloud Sync"
+                );
+                SyncEngine.PushOutcome outcome = syncEngine.pushOrQueue(
+                        config, secretStore.load(), configStore, secretStore, profileStore, keyRegistry, baseline
+                );
+                reloadState();
+                if (outcome.headSnapshotId() != null) {
+                    localPushedSnapshotIds.add(outcome.headSnapshotId());
+                }
+                Map<String, String> globalNow = PassiveSyncPlanner.extractGlobalSettings(
+                        current, keyRegistry, ScopeOverrides.of(config.scopeOverrides())
+                );
+                updateConfig(config.withLastSyncedGlobalSettings(globalNow).withActiveProfileId(baseline.id()));
+                return new LinkOutcome(false, recoveryKey, fingerprint);
                 }
 
                 // Existing account -> pending approval (discard temporary vault key)

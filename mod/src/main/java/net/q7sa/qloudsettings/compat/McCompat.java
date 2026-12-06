@@ -173,4 +173,9 @@ public final class McCompat {
                 user.getAccessToken()
         );
     }
+
+    public static void copyToClipboard(String text) {
+        Minecraft.getInstance().execute(() ->
+                Minecraft.getInstance().keyboardHandler.setClipboard(text == null ? "" : text));
+    }
 }
