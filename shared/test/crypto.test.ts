@@ -55,9 +55,11 @@ describe('WebCrypto vault and manifest primitives', () => {
   });
 
   it('encodes/decodes recovery keys with checksum detection and keyed hashes', async () => {
-    const vaultKey = generateVaultKey();
+    // Fixed key: the checksum is only 8 bits, so a random key + random typo collides 1 time in 256.
+    const vaultKey = Uint8Array.from({ length: 32 }, (_, i) => i);
     const rec = await encodeRecoveryKey(vaultKey);
     expect(await decodeRecoveryKey(rec)).toEqual(vaultKey);
+    expect(await decodeRecoveryKey(await encodeRecoveryKey(generateVaultKey()))).toHaveLength(32);
 
     const bad = (rec[0] === 'A' ? 'B' : 'A') + rec.slice(1);
     await expect(decodeRecoveryKey(bad)).rejects.toThrow();

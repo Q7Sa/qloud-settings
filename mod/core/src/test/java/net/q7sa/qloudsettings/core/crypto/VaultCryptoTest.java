@@ -40,7 +40,11 @@ class VaultCryptoTest {
 
     @Test
     void recoveryKeyRoundTripsAndDetectsTypos() {
-        byte[] vaultKey = VaultCrypto.generateVaultKey();
+        // Fixed key: the checksum is only 8 bits, so a random key + typo would collide 1 time in 256.
+        byte[] vaultKey = new byte[32];
+        for (int i = 0; i < 32; i++) {
+            vaultKey[i] = (byte) i;
+        }
         String formatted = VaultCrypto.encodeRecoveryKey(vaultKey);
         assertTrue(formatted.contains("-"));
         assertArrayEquals(vaultKey, VaultCrypto.decodeRecoveryKey(formatted));
