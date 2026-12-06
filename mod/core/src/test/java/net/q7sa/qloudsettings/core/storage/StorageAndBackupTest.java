@@ -72,4 +72,42 @@ class StorageAndBackupTest {
         assertEquals(SettingScope.PER_DEVICE, reloaded.scopeOverrides().get("guiScale"));
         assertEquals(1, reloaded.history().size());
     }
+
+    @Test
+    void sanitizesCapsAndMigratesLegacyProfileIdsToServerPattern() throws IOException {
+        assertEquals("pvp-pack-v1-2", LocalProfileStore.sanitizeId("PvP.Pack.v1.2"));
+        assertEquals("profile", LocalProfileStore.sanitizeId(".."));
+
+        String longSlug = LocalProfileStore.slugify("A".repeat(90) + " Super Long Modpack Profile Name");
+        assertTrue(longSlug.matches("^[a-z0-9_-]{1,64}$"));
+        assertEquals(64, longSlug.length());
+
+        LocalProfileStore store = LocalProfileStore.forGameDir(tempDir);
+        Path dir = tempDir.resolve("config/qloudsettings/profiles");
+        String legacyJson = """
+                {
+                  "id": "My.Legacy.Pack",
+                  "name": "My Legacy Pack",
+                  "description": "Old format",
+                  "createdAt": "2026-12-06T10:00:00Z",
+                  "updatedAt": "2026-12-06T10:00:00Z",
+                  "dataVersion": 4850,
+                  "settings": { "fov": "0.2" },
+                  "scopeOverrides": {},
+                  "modConfigs": {},
+                  "modVersions": {},
+                  "history": []
+                }
+                """;
+        Path legacyFile = dir.resolve("My.Legacy.Pack.json");
+        AtomicFileWriter.writeString(legacyFile, legacyJson);
+
+        List<LocalProfile> listed = store.listProfiles();
+        assertEquals(1, listed.size());
+        assertEquals("my-legacy-pack", listed.get(0).id());
+        assertTrue(listed.get(0).id().matches("^[a-z0-9_-]{1,64}$"));
+        assertFalse(Files.exists(legacyFile));
+        assertTrue(Files.exists(dir.resolve("my-legacy-pack.json")));
+        assertEquals("0.2", store.getProfile("My.Legacy.Pack").orElseThrow().settings().get("fov"));
+    }
 }

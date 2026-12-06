@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -23,6 +24,7 @@ import java.util.UUID;
  */
 public final class LocalProfileStore {
     public static final int MAX_LOCAL_HISTORY = 50;
+    public static final int MAX_ID_LENGTH = 64;
     private final Path profilesDir;
 
     public LocalProfileStore(Path profilesDir) {
@@ -45,7 +47,7 @@ public final class LocalProfileStore {
         }
         List<LocalProfile> profiles = new ArrayList<>(files.size());
         for (Path file : files) {
-            profiles.add(readProfile(file));
+            profiles.add(migrateFileIfNeeded(file));
         }
         profiles.sort(Comparator.comparing(LocalProfile::updatedAt).reversed().thenComparing(LocalProfile::name));
         return List.copyOf(profiles);
@@ -53,10 +55,14 @@ public final class LocalProfileStore {
 
     public Optional<LocalProfile> getProfile(String id) throws IOException {
         Path file = profileFile(id);
-        if (!Files.isRegularFile(file)) {
-            return Optional.empty();
+        if (Files.isRegularFile(file)) {
+            return Optional.of(migrateFileIfNeeded(file));
         }
-        return Optional.of(readProfile(file));
+        Path legacyFile = profilesDir.resolve(legacySanitizeId(id) + ".json");
+        if (!legacyFile.equals(file) && Files.isRegularFile(legacyFile)) {
+            return Optional.of(migrateFileIfNeeded(legacyFile));
+        }
+        return Optional.empty();
     }
 
     public LocalProfile saveProfile(LocalProfile profile) throws IOException {
@@ -132,7 +138,15 @@ public final class LocalProfileStore {
     }
 
     public static String sanitizeId(String id) {
-        String cleaned = id.replaceAll("[^a-zA-Z0-9._-]", "_");
+        if (id == null) {
+            return "profile";
+        }
+        String cleaned = id.toLowerCase(Locale.ROOT)
+                .replaceAll("[^a-z0-9_-]", "-")
+                .replaceAll("^-+|-+$", "");
+        if (cleaned.length() > MAX_ID_LENGTH) {
+            cleaned = cleaned.substring(0, MAX_ID_LENGTH).replaceAll("-+$", "");
+        }
         if (cleaned.isEmpty() || ".".equals(cleaned) || "..".equals(cleaned)) {
             return "profile";
         }
@@ -140,10 +154,88 @@ public final class LocalProfileStore {
     }
 
     public static String slugify(String name) {
-        String slug = name.toLowerCase(Locale.ROOT)
+        String slug = (name == null ? "" : name).toLowerCase(Locale.ROOT)
                 .replaceAll("[^a-z0-9]+", "-")
                 .replaceAll("^-+|-+$", "");
+        if (slug.length() > MAX_ID_LENGTH) {
+            slug = slug.substring(0, MAX_ID_LENGTH).replaceAll("-+$", "");
+        }
         return slug.isEmpty() ? "profile-" + UUID.randomUUID().toString().substring(0, 6) : slug;
+    }
+
+    private static String legacySanitizeId(String id) {
+        if (id == null) {
+            return "profile";
+        }
+        String cleaned = id.replaceAll("[^a-zA-Z0-9._-]", "_");
+        if (cleaned.isEmpty() || ".".equals(cleaned) || "..".equals(cleaned)) {
+            return "profile";
+        }
+        return cleaned;
+    }
+
+    private LocalProfile migrateFileIfNeeded(Path file) throws IOException {
+        LocalProfile raw = readProfile(file);
+        String baseId = sanitizeId(raw.id());
+        String currentName = file.getFileName().toString();
+        String expectedName = baseId + ".json";
+        if (baseId.equals(raw.id()) && expectedName.equals(currentName)) {
+            return raw;
+        }
+
+        String finalId = baseId;
+        int suffix = 2;
+        Path target = profilesDir.resolve(finalId + ".json");
+        while (Files.exists(target) && !isSameFileQuietly(file, target)) {
+            finalId = suffixedId(baseId, "-" + suffix++);
+            target = profilesDir.resolve(finalId + ".json");
+        }
+
+        LocalProfile migrated = new LocalProfile(
+                finalId,
+                raw.name(),
+                raw.description(),
+                raw.createdAt(),
+                raw.updatedAt(),
+                raw.dataVersion(),
+                raw.settings(),
+                raw.scopeOverrides(),
+                raw.modConfigs(),
+                raw.modVersions(),
+                raw.history()
+        );
+        String json = serialize(migrated);
+        if (isSameFileQuietly(file, target)) {
+            if (!currentName.equals(finalId + ".json")) {
+                Path tmp = profilesDir.resolve("." + finalId + ".migrate.tmp");
+                AtomicFileWriter.writeString(tmp, json);
+                Files.deleteIfExists(file);
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+            } else {
+                AtomicFileWriter.writeString(target, json);
+            }
+        } else {
+            AtomicFileWriter.writeString(target, json);
+            Files.deleteIfExists(file);
+        }
+        return migrated;
+    }
+
+    private static boolean isSameFileQuietly(Path a, Path b) {
+        try {
+            return Files.exists(a) && Files.exists(b) && Files.isSameFile(a, b);
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    private static String suffixedId(String baseId, String suffix) {
+        int maxBase = Math.max(1, MAX_ID_LENGTH - suffix.length());
+        String head = baseId.length() > maxBase ? baseId.substring(0, maxBase).replaceAll("-+$", "") : baseId;
+        if (head.isEmpty()) {
+            head = "p";
+        }
+        return head + suffix;
     }
 
     private static String serialize(LocalProfile p) {

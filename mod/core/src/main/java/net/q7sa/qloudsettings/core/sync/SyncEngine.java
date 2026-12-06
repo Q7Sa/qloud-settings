@@ -409,11 +409,7 @@ public final class SyncEngine {
     }
 
     public static String normalizeProfileId(String id) {
-        String cleaned = id.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_-]", "-");
-        if (cleaned.isEmpty()) {
-            cleaned = "default";
-        }
-        return cleaned.length() > 64 ? cleaned.substring(0, 64) : cleaned;
+        return LocalProfileStore.sanitizeId(id);
     }
 
     public static String resolveApiUrl(ClientConfig config) {
