@@ -1,0 +1,13 @@
+{
+  "comment": "Cross-language test vectors (contract §3, §4). Both the Java (mod) and TypeScript (shared/web/server) suites must produce these exact values.",
+  "vaultKeyHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "recoveryVerifierB64": "ewagCETHX4pR2G76dEHhuz5ZpTxh5biH1Nhez986Cu8=",
+  "aad": [
+    { "profileId": "pvp", "snapshotId": "snap_00000000000000000000000000000000", "baseSnapshotId": null, "dataVersion": 4903,
+      "expected": "qloud:v1:pvp:snap_00000000000000000000000000000000:root:4903" },
+    { "profileId": "pvp", "snapshotId": "snap_11111111111111111111111111111111", "baseSnapshotId": "snap_00000000000000000000000000000000", "dataVersion": 4903,
+      "expected": "qloud:v1:pvp:snap_11111111111111111111111111111111:snap_00000000000000000000000000000000:4903" }
+  ],
+  "snapshotIdPattern": "^snap_[0-9a-f]{32}$",
+  "profileIdPattern": "^[a-z0-9_-]{1,64}$"
+}

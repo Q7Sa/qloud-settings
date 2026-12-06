@@ -65,6 +65,8 @@ tasks.test {
     useJUnitPlatform()
     systemProperty("qloud.fixtures.dir", fixturesDir.absolutePath)
     systemProperty("qloud.registry.file", registryFile.absolutePath)
+    // Opt-in contract test against the real server (server/test/contract-harness.ts).
+    System.getenv("QLOUD_REAL_API")?.let { systemProperty("qloud.realApi", it) }
     testLogging {
         events("passed", "skipped", "failed")
     }
