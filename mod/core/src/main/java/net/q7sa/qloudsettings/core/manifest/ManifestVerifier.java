@@ -29,9 +29,7 @@ public final class ManifestVerifier {
             "https://qloud-settings.pages.dev/manifest.json"
     );
 
-    // Baked-in default public keys (primary + offline backup) for Qloud Settings official service.
-    public static final String DEFAULT_PRIMARY_PUBKEY_B64 = "MCowBQYDK2VwAyEAu7Y8n6X3wM2M7qO4h4s5K8x0J6vR9mQ2pW1yT3zB8mA=";
-    public static final String DEFAULT_BACKUP_PUBKEY_B64 = "MCowBQYDK2VwAyEAz6L4r9N2xP5N8tK1j7v2Q4w3M9xS0nB5qY8uZ2dC6fE=";
+    public static final String KEYS_RESOURCE = "/net/q7sa/qloudsettings/core/manifest/manifest-keys.properties";
 
     private final List<PublicKey> trustedKeys;
 
@@ -42,16 +40,43 @@ public final class ManifestVerifier {
         this.trustedKeys = List.copyOf(trustedKeys);
     }
 
+    public static boolean hasConfiguredKeys() {
+        return !loadConfiguredKeys().isEmpty();
+    }
+
     public static ManifestVerifier defaultVerifier() {
-        List<PublicKey> keys = new ArrayList<>();
-        for (String b64 : List.of(DEFAULT_PRIMARY_PUBKEY_B64, DEFAULT_BACKUP_PUBKEY_B64)) {
-            byte[] spkiOrRaw = Base64.getDecoder().decode(b64);
-            byte[] raw32 = spkiOrRaw.length == 32
-                    ? spkiOrRaw
-                    : java.util.Arrays.copyOfRange(spkiOrRaw, spkiOrRaw.length - 32, spkiOrRaw.length);
-            keys.add(VaultCrypto.importRawEd25519PublicKey(raw32));
+        List<PublicKey> keys = loadConfiguredKeys();
+        if (keys.isEmpty()) {
+            throw new IllegalStateException(
+                    "Official manifest signing keys are not configured in this build. "
+                            + "Set a Custom Server URL for self-hosting/testing or build with real manifest public keys."
+            );
         }
         return new ManifestVerifier(keys);
+    }
+
+    private static List<PublicKey> loadConfiguredKeys() {
+        try (var in = ManifestVerifier.class.getResourceAsStream(KEYS_RESOURCE)) {
+            if (in == null) {
+                return List.of();
+            }
+            var props = new java.util.Properties();
+            props.load(new java.io.InputStreamReader(in, StandardCharsets.UTF_8));
+            List<PublicKey> keys = new ArrayList<>();
+            for (String propName : List.of("primary", "backup")) {
+                String b64 = props.getProperty(propName, "").trim();
+                if (!b64.isEmpty()) {
+                    byte[] spkiOrRaw = Base64.getDecoder().decode(b64);
+                    byte[] raw32 = spkiOrRaw.length == 32
+                            ? spkiOrRaw
+                            : java.util.Arrays.copyOfRange(spkiOrRaw, spkiOrRaw.length - 32, spkiOrRaw.length);
+                    keys.add(VaultCrypto.importRawEd25519PublicKey(raw32));
+                }
+            }
+            return List.copyOf(keys);
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to read configured manifest public keys", e);
+        }
     }
 
     public record VerifiedManifest(ServiceManifest manifest, String rawJson) {

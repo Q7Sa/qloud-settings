@@ -33,7 +33,26 @@ val registryFile = File(repoRoot, "registry/options-keys.json")
 val knownModsFile = File(repoRoot, "registry/known-mods.json")
 val fixturesDir = File(repoRoot, "fixtures")
 
+val generatedManifestResDir = layout.buildDirectory.dir("generated/resources/manifest")
+val generateManifestKeys = tasks.register("generateManifestKeys") {
+    val primaryKey = providers.gradleProperty("qloud.manifest.primaryPubKey").orElse("")
+    val backupKey = providers.gradleProperty("qloud.manifest.backupPubKey").orElse("")
+    inputs.property("primaryKey", primaryKey)
+    inputs.property("backupKey", backupKey)
+    outputs.dir(generatedManifestResDir)
+    doLast {
+        val outDir = generatedManifestResDir.get().file("net/q7sa/qloudsettings/core/manifest").asFile
+        outDir.mkdirs()
+        File(outDir, "manifest-keys.properties").writeText(
+            "primary=${primaryKey.get().trim()}\nbackup=${backupKey.get().trim()}\n",
+            Charsets.UTF_8
+        )
+    }
+}
+
 tasks.processResources {
+    dependsOn(generateManifestKeys)
+    from(generatedManifestResDir)
     from(registryFile) {
         into("net/q7sa/qloudsettings/core/registry")
     }

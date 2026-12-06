@@ -105,6 +105,9 @@ public final class QloudService {
             return;
         }
         String apiUrl = SyncEngine.resolveApiUrl(config);
+        if (apiUrl == null) {
+            return;
+        }
         QloudApiClient api = new QloudApiClient(QloudApiClient.createDefaultHttpClient(), apiUrl);
         sseHandle = api.subscribeEvents(
                 config.deviceToken(),
@@ -338,8 +341,8 @@ public final class QloudService {
             try {
                 var http = QloudApiClient.createDefaultHttpClient();
                 if (config.customServerUrl() == null || config.customServerUrl().isBlank()) {
-                    ManifestVerifier.defaultVerifier()
-                            .fetchLatestFromBootstrap(http, ManifestVerifier.DEFAULT_BOOTSTRAP_URLS, config.lastManifestSerial())
+                    ManifestVerifier verifier = ManifestVerifier.defaultVerifier();
+                    verifier.fetchLatestFromBootstrap(http, ManifestVerifier.DEFAULT_BOOTSTRAP_URLS, config.lastManifestSerial())
                             .ifPresent(verified -> {
                                 try {
                                     updateConfig(config.withCachedManifest(verified.manifest().serial(), verified.rawJson()));
@@ -349,6 +352,9 @@ public final class QloudService {
                 }
 
                 String apiUrl = SyncEngine.resolveApiUrl(config);
+                if (apiUrl == null) {
+                    throw new IllegalStateException("Official manifest signing keys are not configured; set a Custom Server URL.");
+                }
                 QloudApiClient api = new QloudApiClient(http, apiUrl);
                 String nonce = api.requestChallenge();
 
@@ -400,6 +406,9 @@ public final class QloudService {
                 }
                 String cleanCode = code.trim().toUpperCase();
                 String apiUrl = SyncEngine.resolveApiUrl(config);
+                if (apiUrl == null) {
+                    throw new IllegalStateException("Official manifest signing keys are not configured; set a Custom Server URL.");
+                }
                 QloudApiClient api = new QloudApiClient(QloudApiClient.createDefaultHttpClient(), apiUrl);
                 Map<String, Object> pending = api.getPendingLink(config.deviceToken(), cleanCode);
                 String targetPubB64 = (String) pending.get("x25519PubB64");

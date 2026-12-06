@@ -489,15 +489,21 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
     private void renderCloudTab(UiCanvas canvas, int x, int panelW, int topY) {
         var cfg = service.config();
         var manifest = service.currentManifestOrFallback();
+        String activeApi = net.q7sa.qloudsettings.core.sync.SyncEngine.resolveApiUrl(cfg);
 
         canvas.fillCard(x, topY, panelW, 82, 0xE60F172A, 0xFF1E293B, cfg.cloudLinked() ? 0xFF22C55E : 0xFF64748B);
         if (cfg.cloudLinked()) {
             canvas.drawText("Status: Linked E2E Vault (" + cfg.linkedAccountName() + ")", x + 12, topY + 10, 0xFF86EFAC);
-            canvas.drawText("Device: " + cfg.deviceName() + "  ·  API: " + manifest.api().get(0), x + 12, topY + 26, 0xFFCBD5E1);
+            canvas.drawText("Device: " + cfg.deviceName() + "  ·  API: " + (activeApi != null ? activeApi : "unconfigured"), x + 12, topY + 26, 0xFFCBD5E1);
             canvas.drawText("Encryption: X25519 + HKDF-SHA256 + AES-256-GCM (Server sees ciphertext only)", x + 12, topY + 42, 0xFF94A3B8);
         } else {
             canvas.drawText("Status: Offline Local-Only Mode (Zero network traffic)", x + 12, topY + 10, 0xFFF8FAFC);
-            canvas.drawText("Default Manifest API: " + manifest.api().get(0), x + 12, topY + 26, 0xFF94A3B8);
+            canvas.drawText(
+                    activeApi != null
+                            ? "API Target: " + activeApi
+                            : "Official manifest keys not configured — enter Custom Server URL above",
+                    x + 12, topY + 26, activeApi != null ? 0xFF94A3B8 : 0xFFFBBF24
+            );
             canvas.drawText("Web Dashboard: " + (manifest.web() != null ? manifest.web() : "https://qloud.q7sa.net"), x + 12, topY + 42, 0xFF94A3B8);
         }
 

@@ -136,7 +136,10 @@ public final class SyncEngine {
 
     public static String resolveApiUrl(ClientConfig config) {
         if (config.customServerUrl() != null && !config.customServerUrl().isBlank()) {
-            return config.customServerUrl();
+            return config.customServerUrl().trim();
+        }
+        if (!net.q7sa.qloudsettings.core.manifest.ManifestVerifier.hasConfiguredKeys()) {
+            return null;
         }
         if (config.cachedManifestJson() != null && !config.cachedManifestJson().isBlank()) {
             try {

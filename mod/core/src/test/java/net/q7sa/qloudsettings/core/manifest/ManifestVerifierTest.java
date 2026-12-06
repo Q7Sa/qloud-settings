@@ -13,6 +13,12 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ManifestVerifierTest {
     @Test
+    void defaultVerifierFailsClosedWhenNoRealKeysAreConfigured() {
+        assertFalse(ManifestVerifier.hasConfiguredKeys());
+        assertThrows(IllegalStateException.class, ManifestVerifier::defaultVerifier);
+    }
+
+    @Test
     void verifiesValidManifestAndRejectsTamperingRollbackAndExpiry() {
         KeyPair primary = VaultCrypto.generateEd25519KeyPair();
         KeyPair backup = VaultCrypto.generateEd25519KeyPair();
