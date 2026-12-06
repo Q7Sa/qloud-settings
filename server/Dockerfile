@@ -15,6 +15,9 @@ COPY --from=builder /app/server/package.json ./package.json
 COPY --from=builder /app/server/dist ./dist
 COPY --from=builder /app/server/migrations ./migrations
 COPY --from=builder /app/server/node_modules ./node_modules
+# The server reads the shared key registry at ../../registry relative to dist/.
+COPY registry/options-keys.json /app/registry/options-keys.json
+USER node
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD wget -qO- http://127.0.0.1:3000/healthz || exit 1

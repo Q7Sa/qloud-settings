@@ -1,0 +1,59 @@
+# Production/staging stack for Coolify: Postgres + API + a Cloudflare tunnel connector.
+# The API publishes NO port; the only way in is the tunnel (cloudflared -> http://api:3000).
+# In Coolify: Base Directory "/", Docker Compose Location "/server/docker-compose.coolify.yml",
+# no domain on the api service (routing is done by the tunnel, not Coolify's proxy).
+# Required secrets (Coolify env): POSTGRES_PASSWORD, TOKEN_SECRET, TUNNEL_TOKEN.
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-qloud}
+      POSTGRES_USER: ${POSTGRES_USER:-qloud}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    volumes:
+      - qloud_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-qloud} -d ${POSTGRES_DB:-qloud}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DATABASE_URL: postgres://${POSTGRES_USER:-qloud}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-qloud}
+      TOKEN_SECRET: ${TOKEN_SECRET:?Set TOKEN_SECRET}
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://app.qloud.q7sa.net}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://api.qloud.q7sa.net}
+      TRUST_CLOUDFLARE: "true"
+      TRUST_PROXY: "false"
+    mem_limit: 512m
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:?Set TUNNEL_TOKEN}
+    depends_on:
+      - api
+    mem_limit: 128m
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  qloud_pg_data:

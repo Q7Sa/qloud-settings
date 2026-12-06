@@ -115,8 +115,18 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     allowedHeaders: ['authorization', 'content-type', 'if-none-match', 'x-link-secret']
   });
 
+  /** Client IP for rate limiting. Behind a Cloudflare tunnel every request comes from cloudflared, and
+   * X-Forwarded-For can be forged by clients, so use CF-Connecting-IP (Cloudflare overwrites it). */
+  const clientIp = (req: FastifyRequest): string => {
+    if (config.trustCloudflare) {
+      const cf = req.headers['cf-connecting-ip'];
+      if (typeof cf === 'string' && cf.length > 0 && cf.length <= 64) return cf;
+    }
+    return req.ip;
+  };
+
   if (enableRateLimit) {
-    await app.register(rateLimit, { max: 180, timeWindow: '1 minute' });
+    await app.register(rateLimit, { max: 180, timeWindow: '1 minute', keyGenerator: clientIp });
   }
   const strictLimit = (max: number) => ({ config: { rateLimit: { max, timeWindow: '1 minute' } } });
 
