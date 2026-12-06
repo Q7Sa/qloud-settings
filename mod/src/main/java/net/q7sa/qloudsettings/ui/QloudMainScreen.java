@@ -231,6 +231,21 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
                         Component.literal("Review Remote Update"),
                         () -> reviewRemoteProfile(remote)
                 ));
+            } else if (service.pendingJoinDevice() != null) {
+                QloudService.DeviceListItem pendingDev = service.pendingJoinDevice();
+                addQloudWidget(McCompat.createButton(
+                        x, 74, 198, 20,
+                        Component.literal("Approve New PC (" + pendingDev.deviceName() + ")"),
+                        () -> McCompat.setScreen(new QloudPendingDeviceScreen(this, service, pendingDev))
+                ));
+                addQloudWidget(McCompat.createButton(
+                        x + 206, 74, 80, 20,
+                        Component.literal("Ignore"),
+                        () -> {
+                            service.ignorePendingJoinDevice(pendingDev.id());
+                            init();
+                        }
+                ));
             }
         }
     }
@@ -751,7 +766,9 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
         var cfg = service.config();
         var manifest = service.currentManifestOrFallback();
         String activeApi = SyncEngine.resolveApiUrl(cfg);
-        boolean hasExtraRow = cfg.isTrusted() && (recoveryKeyNotice != null || (!cfg.autoApplyRemote() && service.pendingRemoteUpdate() != null));
+        boolean hasExtraRow = cfg.isTrusted() && (recoveryKeyNotice != null
+                || (!cfg.autoApplyRemote() && service.pendingRemoteUpdate() != null)
+                || service.pendingJoinDevice() != null);
         int topY = hasExtraRow ? baseTopY + 24 : baseTopY;
 
         int accent = cfg.isTrusted() ? 0xFF22C55E : (cfg.isPendingApproval() ? 0xFFF59E0B : 0xFF38BDF8);
@@ -792,6 +809,13 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
         }
 
         int nextY = topY + 92;
+        if (cfg.isTrusted() && service.pendingJoinDevice() != null) {
+            QloudService.DeviceListItem pd = service.pendingJoinDevice();
+            canvas.fillCard(x, nextY, panelW, 42, 0xE61E1B4B, 0xFFF59E0B, 0xFFF59E0B);
+            canvas.drawText("New PC wants to join: " + pd.deviceName(), x + 12, nextY + 8, 0xFFFDE68A);
+            canvas.drawText("Fingerprint: " + pd.fingerprint() + " (use Approve New PC above)", x + 12, nextY + 24, 0xFFE2E8F0);
+            nextY += 50;
+        }
         if (recoveryKeyNotice != null) {
             canvas.fillCard(x, nextY, panelW, 46, 0xF0451A03, 0xFFF59E0B, 0xFFFBBF24);
             canvas.drawText("SAVE RECOVERY KEY (shown once — use Copy or Save Key above):", x + 12, nextY + 9, 0xFFFDE68A);

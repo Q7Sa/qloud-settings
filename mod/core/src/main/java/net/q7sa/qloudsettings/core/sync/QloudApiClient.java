@@ -142,7 +142,16 @@ public final class QloudApiClient {
     ) {
     }
 
-    public record SseEvent(String type, String profileId, String snapshotId, String sourceDeviceId, String deviceId) {
+    public record SseEvent(
+            String type,
+            String profileId,
+            String snapshotId,
+            String sourceDeviceId,
+            String deviceId,
+            String deviceName,
+            String x25519PubB64,
+            String createdAt
+    ) {
     }
 
     public String requestChallenge() throws IOException, InterruptedException {
@@ -418,7 +427,10 @@ public final class QloudApiClient {
                                                     (String) evt.get("profileId"),
                                                     (String) evt.get("snapshotId"),
                                                     (String) evt.get("sourceDeviceId"),
-                                                    (String) evt.get("deviceId")
+                                                    (String) evt.get("deviceId"),
+                                                    (String) evt.get("deviceName"),
+                                                    (String) evt.get("x25519PubB64"),
+                                                    (String) evt.get("createdAt")
                                             ));
                                         } catch (RuntimeException ignored) {
                                         }

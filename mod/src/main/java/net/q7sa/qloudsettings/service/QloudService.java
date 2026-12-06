@@ -78,6 +78,7 @@ public final class QloudService {
     private final SyncEngine syncEngine;
     private final ScheduledExecutorService autoSaveScheduler;
     private final Set<String> localPushedSnapshotIds = ConcurrentHashMap.newKeySet();
+    private final Set<String> ignoredPendingDeviceIds = ConcurrentHashMap.newKeySet();
 
     private ClientConfig config;
     private DeviceSecrets secrets;
@@ -85,9 +86,11 @@ public final class QloudService {
     private ScheduledFuture<?> pendingAutoUpload;
     private volatile String lastEtag;
     private volatile LocalProfile pendingRemoteUpdate;
+    private volatile DeviceListItem pendingJoinDevice;
     private volatile boolean applyingRemoteSettings;
     private volatile LocalBackupStore.BackupEntry lastAutoSyncBackup;
     private volatile Consumer<String> passiveToastCallback;
+    private volatile Consumer<DeviceListItem> pendingDeviceCallback;
 
     public record LinkOutcome(boolean pendingApproval, String recoveryKey, String fingerprint) {
     }
@@ -194,6 +197,29 @@ public final class QloudService {
         this.passiveToastCallback = callback;
     }
 
+    public DeviceListItem pendingJoinDevice() {
+        return pendingJoinDevice;
+    }
+
+    public void setPendingDeviceCallback(Consumer<DeviceListItem> callback) {
+        this.pendingDeviceCallback = callback;
+    }
+
+    public void ignorePendingJoinDevice(String deviceId) {
+        if (deviceId != null) {
+            ignoredPendingDeviceIds.add(deviceId);
+            if (pendingJoinDevice != null && deviceId.equals(pendingJoinDevice.id())) {
+                pendingJoinDevice = null;
+            }
+        }
+    }
+
+    public void clearPendingJoinDevice(String deviceId) {
+        if (pendingJoinDevice != null && (deviceId == null || deviceId.equals(pendingJoinDevice.id()))) {
+            pendingJoinDevice = null;
+        }
+    }
+
     public String currentDeviceFingerprint() {
         if (secrets.deviceX25519PublicBase64() == null || secrets.deviceX25519PublicBase64().isBlank()) {
             return "not-generated";
@@ -220,6 +246,26 @@ public final class QloudService {
                             return;
                         }
                         pullAndHandleUpdates(false, onRemoteProfileUpdated);
+                    } else if ("device.pending".equals(evt.type())
+                            && evt.deviceId() != null
+                            && evt.x25519PubB64() != null
+                            && !ignoredPendingDeviceIds.contains(evt.deviceId())) {
+                        try {
+                            String fp = VaultCrypto.keyFingerprint(Base64.getDecoder().decode(evt.x25519PubB64()));
+                            DeviceListItem pending = new DeviceListItem(
+                                    evt.deviceId(),
+                                    evt.deviceName() != null && !evt.deviceName().isBlank() ? evt.deviceName() : "New PC",
+                                    evt.x25519PubB64(),
+                                    fp,
+                                    "pending"
+                            );
+                            pendingJoinDevice = pending;
+                            Consumer<DeviceListItem> cb = pendingDeviceCallback;
+                            if (cb != null) {
+                                cb.accept(pending);
+                            }
+                        } catch (IllegalArgumentException ignored) {
+                        }
                     }
                 },
                 err -> LOGGER.debug("SSE background status: {}", err.getMessage())
@@ -254,7 +300,26 @@ public final class QloudService {
         if (config.isTrusted()) {
             lastEtag = null;
             CompletableFuture.runAsync(() -> pullAndHandleUpdates(true, onAskApprovalToast));
+            checkPendingDevicesOnLaunch();
         }
+    }
+
+    public void checkPendingDevicesOnLaunch() {
+        if (!config.isTrusted()) {
+            return;
+        }
+        listDevicesAsync().thenAccept(devices -> {
+            for (DeviceListItem d : devices) {
+                if ("pending".equals(d.trust()) && !ignoredPendingDeviceIds.contains(d.id())) {
+                    pendingJoinDevice = d;
+                    Consumer<DeviceListItem> cb = pendingDeviceCallback;
+                    if (cb != null) {
+                        cb.accept(d);
+                    }
+                    break;
+                }
+            }
+        }).exceptionally(ignored -> null);
     }
 
     /**
@@ -947,6 +1012,7 @@ public final class QloudService {
                             return null;
                         }
                 );
+                clearPendingJoinDevice(deviceId);
                 reloadState();
             } catch (Exception e) {
                 throw new RuntimeException(e.getMessage(), e);

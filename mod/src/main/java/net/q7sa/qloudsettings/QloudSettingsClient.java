@@ -5,6 +5,8 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
 import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.network.chat.Component;
 import net.q7sa.qloudsettings.compat.McCompat;
@@ -14,6 +16,7 @@ import net.q7sa.qloudsettings.core.storage.LocalProfile;
 import net.q7sa.qloudsettings.service.QloudService;
 import net.q7sa.qloudsettings.ui.QloudFirstLaunchScreen;
 import net.q7sa.qloudsettings.ui.QloudMainScreen;
+import net.q7sa.qloudsettings.ui.QloudPendingDeviceScreen;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -60,6 +63,19 @@ public final class QloudSettingsClient implements ClientModInitializer {
                 Component.translatable("qloudsettings.name"),
                 Component.literal(msg)
         ));
+        service.setPendingDeviceCallback(dev -> {
+            McCompat.showToast(
+                    Component.literal("New PC wants to join"),
+                    Component.literal(dev.deviceName() + " · " + dev.fingerprint())
+            );
+            Minecraft mc = Minecraft.getInstance();
+            mc.execute(() -> {
+                Screen current = McCompat.getCurrentScreen();
+                if (current instanceof TitleScreen) {
+                    McCompat.setScreen(new QloudPendingDeviceScreen(current, service, dev));
+                }
+            });
+        });
         service.runStartupSync(askApprovalToast);
         service.startSseIfLinked(askApprovalToast);
 

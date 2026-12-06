@@ -233,4 +233,48 @@ class SyncProtocolIntegrationTest {
             server.stop(0);
         }
     }
+
+    @Test
+    void parsesDevicePendingSseEventForNewPcPopup() throws Exception {
+        KeyPair newPc = VaultCrypto.generateX25519KeyPair();
+        String pubB64 = Base64.getEncoder().encodeToString(VaultCrypto.exportRawPublicKey(newPc.getPublic()));
+        String payload = MiniJson.stringify(Map.of(
+                "type", "device.pending",
+                "deviceId", "dev_laptop",
+                "deviceName", "Travel Laptop",
+                "x25519PubB64", pubB64,
+                "createdAt", "2026-12-07T01:10:00Z"
+        ));
+
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/events", ex -> {
+            byte[] sseBytes = (": connected\n\n" + "data: " + payload + "\n\n").getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
+            ex.sendResponseHeaders(200, sseBytes.length);
+            ex.getResponseBody().write(sseBytes);
+            ex.close();
+        });
+        server.start();
+        try {
+            QloudApiClient api = new QloudApiClient(
+                    QloudApiClient.createDefaultHttpClient(),
+                    "http://127.0.0.1:" + server.getAddress().getPort()
+            );
+            var received = new java.util.concurrent.CompletableFuture<QloudApiClient.SseEvent>();
+            QloudApiClient.SseHandle handle = api.subscribeEvents("tok-valid", evt -> {
+                if ("device.pending".equals(evt.type())) {
+                    received.complete(evt);
+                }
+            }, err -> {});
+            QloudApiClient.SseEvent evt = received.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            handle.close();
+
+            assertEquals("dev_laptop", evt.deviceId());
+            assertEquals("Travel Laptop", evt.deviceName());
+            assertEquals(pubB64, evt.x25519PubB64());
+            assertEquals("2026-12-07T01:10:00Z", evt.createdAt());
+        } finally {
+            server.stop(0);
+        }
+    }
 }

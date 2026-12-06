@@ -48,6 +48,14 @@ public final class McCompat {
         return screen instanceof OptionsScreen;
     }
 
+    public static Screen getCurrentScreen() {
+        //? if <26.2 {
+        /*return Minecraft.getInstance().screen;*/
+        //?} else {
+        return Minecraft.getInstance().gui.screen();
+        //?}
+    }
+
     public static void setScreen(Screen screen) {
         //? if <26.2 {
         /*Minecraft.getInstance().setScreen(screen);*/
