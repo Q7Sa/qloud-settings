@@ -21,11 +21,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     port: Number(env.PORT ?? 3000),
     databaseUrl: env.DATABASE_URL ?? '',
     tokenSecret,
-    corsOrigins: (env.CORS_ORIGINS ?? 'https://app.qloud.q7sa.net,http://localhost:5173')
+    corsOrigins: (env.CORS_ORIGINS ?? 'https://qloud.q7sa.net,http://localhost:5173')
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean),
-    publicBaseUrl: (env.PUBLIC_BASE_URL ?? 'https://api.qloud.q7sa.net').replace(/\/$/, ''),
+    publicBaseUrl: (env.PUBLIC_BASE_URL ?? 'https://qloud-api.q7sa.net').replace(/\/$/, ''),
     trustProxy: (env.TRUST_PROXY ?? 'false') === 'true',
     trustCloudflare: (env.TRUST_CLOUDFLARE ?? 'false') === 'true',
     quotaMaxAccountBytes: Number(env.QUOTA_MAX_ACCOUNT_BYTES ?? 5 * 1024 * 1024),

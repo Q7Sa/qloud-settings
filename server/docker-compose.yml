@@ -26,8 +26,8 @@ services:
       PORT: 3000
       DATABASE_URL: postgres://${POSTGRES_USER:-qloud}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-qloud}
       TOKEN_SECRET: ${TOKEN_SECRET:?Set TOKEN_SECRET in environment}
-      CORS_ORIGINS: ${CORS_ORIGINS:-https://app.qloud.q7sa.net}
-      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://api.qloud.q7sa.net}
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://qloud.q7sa.net}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://qloud-api.q7sa.net}
       TRUST_PROXY: ${TRUST_PROXY:-true}
     ports:
       - "${API_BIND_PORT:-127.0.0.1:3000}:3000"

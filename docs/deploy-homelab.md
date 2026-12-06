@@ -11,9 +11,9 @@
 ## 3. Coolify Stack
 - Add the new VM to your existing Coolify dashboard as a managed server over SSH.
 - Create a `qloud-settings` project with `staging` and `production` environments pointing to `/server/docker-compose.yml`.
-- Configure secret environment variables in Coolify (see `/server/.env.example`): `POSTGRES_PASSWORD`, `TOKEN_SECRET` (32+ random chars), `CORS_ORIGINS=https://app.qloud.q7sa.net`, `PUBLIC_BASE_URL=https://api.qloud.q7sa.net`.
+- Configure secret environment variables in Coolify (see `/server/.env.example`): `POSTGRES_PASSWORD`, `TOKEN_SECRET` (32+ random chars), `CORS_ORIGINS=https://qloud.q7sa.net`, `PUBLIC_BASE_URL=https://qloud-api.q7sa.net`.
 - Enable Coolify scheduled PostgreSQL backups to Cloudflare R2 + optional WAL-G continuous PITR.
 
 ## 4. Cloudflare Tunnel & Pages
-- Run a dedicated `cloudflared` tunnel inside the VM using `/infra/cloudflared/config.example.yml` routing `api.qloud.q7sa.net -> http://127.0.0.1:3000`.
-- Deploy `/web` to **Cloudflare Pages** (`app.qloud.q7sa.net`, build command `cd shared && npm ci && npm run build && cd ../web && npm ci && npm run build`, output `web/build`).
+- Run a dedicated `cloudflared` tunnel inside the VM using `/infra/cloudflared/config.example.yml` routing `qloud-api.q7sa.net -> http://127.0.0.1:3000`.
+- Deploy `/web` to **Cloudflare Pages** (`qloud.q7sa.net`, build command `cd shared && npm ci && npm run build && cd ../web && npm ci && npm run build`, output `web/build`).

@@ -68,10 +68,10 @@ describe('WebCrypto vault and manifest primitives', () => {
       serial: 1,
       issued: '2026-12-06T00:00:00Z',
       expires: '2027-03-06T00:00:00Z',
-      api: ['https://api.qloud.q7sa.net/v1'],
-      web: 'https://app.qloud.q7sa.net',
+      api: ['https://qloud-api.q7sa.net'],
+      web: 'https://qloud.q7sa.net',
       status: 'ok'
     });
-    expect(parsed.api[0]).toBe('https://api.qloud.q7sa.net/v1');
+    expect(parsed.api[0]).toBe('https://qloud-api.q7sa.net');
   });
 });

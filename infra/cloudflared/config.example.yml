@@ -5,11 +5,11 @@ tunnel: qloud-settings-api
 credentials-file: /etc/cloudflared/qloud-settings-api.json
 
 ingress:
-  - hostname: api.qloud.q7sa.net
+  - hostname: qloud-api.q7sa.net
     service: http://127.0.0.1:3000
     originRequest:
       noTLSVerify: false
       keepAliveTimeout: 90s
-  - hostname: staging-api.qloud.q7sa.net
+  - hostname: qloud-staging-api.q7sa.net
     service: http://127.0.0.1:3001
   - service: http_status:404

@@ -143,10 +143,10 @@ public final class SyncEngine {
                 return net.q7sa.qloudsettings.core.manifest.ServiceManifest.fromJson(config.cachedManifestJson())
                         .api().get(0);
             } catch (RuntimeException ignored) {
-                return "https://api.qloud.q7sa.net/v1";
+                return "https://qloud-api.q7sa.net";
             }
         }
-        return "https://api.qloud.q7sa.net/v1";
+        return "https://qloud-api.q7sa.net";
     }
 
     public void shutdown() {

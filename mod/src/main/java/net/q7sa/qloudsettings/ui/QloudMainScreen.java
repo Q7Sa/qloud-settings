@@ -498,7 +498,7 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
         } else {
             canvas.drawText("Status: Offline Local-Only Mode (Zero network traffic)", x + 12, topY + 10, 0xFFF8FAFC);
             canvas.drawText("Default Manifest API: " + manifest.api().get(0), x + 12, topY + 26, 0xFF94A3B8);
-            canvas.drawText("Web Dashboard: " + (manifest.web() != null ? manifest.web() : "https://app.qloud.q7sa.net"), x + 12, topY + 42, 0xFF94A3B8);
+            canvas.drawText("Web Dashboard: " + (manifest.web() != null ? manifest.web() : "https://qloud.q7sa.net"), x + 12, topY + 42, 0xFF94A3B8);
         }
 
         if (recoveryKeyNotice != null) {

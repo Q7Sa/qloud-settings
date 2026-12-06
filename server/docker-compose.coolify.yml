@@ -33,8 +33,8 @@ services:
       PORT: 3000
       DATABASE_URL: postgres://${POSTGRES_USER:-qloud}:${SERVICE_PASSWORD_POSTGRES}@postgres:5432/${POSTGRES_DB:-qloud}
       TOKEN_SECRET: ${SERVICE_PASSWORD_64_TOKENSECRET}
-      CORS_ORIGINS: ${CORS_ORIGINS:-https://app.qloud.q7sa.net}
-      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://api.qloud.q7sa.net}
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://qloud.q7sa.net}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://qloud-api.q7sa.net}
       TRUST_CLOUDFLARE: "true"
       TRUST_PROXY: "false"
     mem_limit: 512m

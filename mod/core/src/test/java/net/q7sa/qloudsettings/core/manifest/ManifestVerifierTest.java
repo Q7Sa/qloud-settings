@@ -24,8 +24,8 @@ class ManifestVerifierTest {
                   "serial": 42,
                   "issued": "2026-12-06T00:00:00Z",
                   "expires": "2027-03-06T00:00:00Z",
-                  "api": ["https://api.qloud.q7sa.net/v1"],
-                  "web": "https://app.qloud.q7sa.net",
+                  "api": ["https://qloud-api.q7sa.net"],
+                  "web": "https://qloud.q7sa.net",
                   "status": "ok"
                 }
                 """;
@@ -35,7 +35,7 @@ class ManifestVerifierTest {
         Instant now = Instant.parse("2026-12-10T00:00:00Z");
         ManifestVerifier.VerifiedManifest verified = verifier.verify(bytes, sigB64, 41L, now);
         assertEquals(42L, verified.manifest().serial());
-        assertEquals("https://api.qloud.q7sa.net/v1", verified.manifest().api().get(0));
+        assertEquals("https://qloud-api.q7sa.net", verified.manifest().api().get(0));
 
         // Rollback rejected
         assertThrows(SecurityException.class, () -> verifier.verify(bytes, sigB64, 43L, now));
@@ -45,7 +45,7 @@ class ManifestVerifierTest {
         assertThrows(SecurityException.class, () -> verifier.verify(bytes, sigB64, 42L, afterExpiry));
 
         // Tampered payload rejected
-        byte[] tampered = json.replace("api.qloud.q7sa.net", "evil.example.com").getBytes(StandardCharsets.UTF_8);
+        byte[] tampered = json.replace("qloud-api.q7sa.net", "evil.example.com").getBytes(StandardCharsets.UTF_8);
         assertThrows(SecurityException.class, () -> verifier.verify(tampered, sigB64, 42L, now));
     }
 }

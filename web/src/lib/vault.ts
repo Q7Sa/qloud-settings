@@ -72,7 +72,7 @@ export function createDemoState(): VaultState {
 
   return {
     mode: 'demo',
-    apiUrl: 'https://api.qloud.q7sa.net',
+    apiUrl: 'https://qloud-api.q7sa.net',
     deviceToken: null,
     vaultKeyB64: null,
     recoveryKey: 'DEMO-MODE-NO-KEY-NEEDED',
