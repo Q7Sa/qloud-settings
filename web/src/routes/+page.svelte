@@ -1017,11 +1017,23 @@
                   {/if}
                   <div class="muted">Fingerprint: <code>{dev.fingerprint}</code> · Last seen: {dev.lastSeenAt}</div>
                 </div>
-                <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center;">
+                <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
                   {#if dev.trust === 'pending' && isLiveLinked}
+                    <span class="muted">Approve this device from <strong>Minecraft → Qloud → Cloud → Refresh Devices</strong>.</span>
+                  {/if}
+                  <button class="btn btn-danger" onclick={() => revokeDevice(dev.id)}>Revoke</button>
+                </div>
+              </div>
+              {#if dev.trust === 'pending' && isLiveLinked}
+                <details style="border-top: 1px solid var(--border); padding-top: 6px;">
+                  <summary class="muted" style="cursor: pointer;">I don't have my game nearby</summary>
+                  <p class="muted" style="margin: 6px 0; color: #fdba74;">
+                    Prefer approving from inside Minecraft so you don't expose your offline recovery key to the browser.
+                  </p>
+                  <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center;">
                     <input
                       class="input"
-                      style="max-width: 190px;"
+                      style="max-width: 240px;"
                       placeholder="Recovery key (one-shot wrap)"
                       value={approvalRecoveryKeys[dev.id] ?? ''}
                       oninput={(e) => {
@@ -1034,10 +1046,9 @@
                     <button class="btn btn-primary" disabled={busyAction} onclick={() => approvePendingDevice(dev)}>
                       Approve &amp; Wrap Key
                     </button>
-                  {/if}
-                  <button class="btn btn-danger" onclick={() => revokeDevice(dev.id)}>Revoke</button>
-                </div>
-              </div>
+                  </div>
+                </details>
+              {/if}
               <div style="display: flex; gap: 6px;">
                 <input
                   class="input"
