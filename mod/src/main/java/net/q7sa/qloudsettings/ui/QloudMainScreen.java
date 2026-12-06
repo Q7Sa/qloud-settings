@@ -9,6 +9,7 @@ import net.q7sa.qloudsettings.core.mods.ModCompatibilityScanner;
 import net.q7sa.qloudsettings.core.mods.SupportTier;
 import net.q7sa.qloudsettings.core.storage.LocalBackupStore;
 import net.q7sa.qloudsettings.core.storage.LocalProfile;
+import net.q7sa.qloudsettings.core.sync.SyncEngine;
 import net.q7sa.qloudsettings.service.QloudService;
 
 import java.io.IOException;
@@ -18,9 +19,9 @@ import java.util.List;
 /**
  * Primary animated hub for Qloud Settings:
  * <ul>
- *   <li><b>Profiles &amp; Backups:</b> Save, switch with diff preview, delete, and roll back last 10 backups.</li>
+ *   <li><b>Profiles &amp; Backups:</b> Save, switch with diff preview, apply remote updates, and restore backups.</li>
  *   <li><b>Mods (Golden / Silver / Dirt):</b> Opt-in mod sync with custom controls for Golden mods.</li>
- *   <li><b>Cloud &amp; Support:</b> Account linking (hasJoined), browser code approval, self-host URL, and Support info.</li>
+ *   <li><b>Cloud &amp; Support:</b> Account link, pending device/recovery unlock, browser approval, self-host URL, and Support.</li>
  * </ul>
  */
 public final class QloudMainScreen extends AnimatedQloudScreen {
@@ -57,6 +58,7 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
     private List<LocalProfile> profiles = List.of();
     private List<LocalBackupStore.BackupEntry> backups = List.of();
     private List<ModCompatibilityScanner.DetectedMod> detectedMods = List.of();
+    private List<QloudService.DeviceListItem> cloudDevices = List.of();
 
     private EditBox inputBox;
     private String recoveryKeyNotice;
@@ -85,7 +87,6 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
         int panelW = Math.min(520, width - 28);
         int x = (width - panelW) / 2;
 
-        // Top tabs
         int tabW = panelW / 3;
         for (int i = 0; i < Tab.values().length; i++) {
             Tab tab = Tab.values()[i];
@@ -107,6 +108,15 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
                     Component.translatable("qloudsettings.profiles.save_current"),
                     this::saveCurrentProfile
             ));
+
+            LocalProfile remoteUpdate = service.pendingRemoteUpdate();
+            if (remoteUpdate != null) {
+                addQloudWidget(McCompat.createButton(
+                        x + panelW - 166, height - 34, 166, 20,
+                        Component.literal("Review Remote Update"),
+                        () -> reviewRemoteProfile(remoteUpdate)
+                ));
+            }
         } else if (activeTab == Tab.MODS) {
             boolean modSyncOn = service.config().modConfigSyncEnabled();
             addQloudWidget(McCompat.createButton(
@@ -136,30 +146,62 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
                 fx += fw;
             }
         } else if (activeTab == Tab.CLOUD) {
-            boolean linked = service.config().cloudLinked();
-            addQloudWidget(McCompat.createButton(
-                    x, 48, 170, 20,
-                    Component.literal(linked ? "Re-Link Minecraft Account" : "Link Minecraft Account"),
-                    this::triggerLinkAccount
-            ));
+            boolean trusted = service.config().isTrusted();
+            boolean pending = service.config().isPendingApproval();
 
-            inputBox = new EditBox(font, x + 178, 48, panelW - 318, 20, Component.literal("Code or Server URL"));
-            inputBox.setMaxLength(120);
-            String customUrl = service.config().customServerUrl();
-            inputBox.setValue(linked ? "" : (customUrl == null ? "" : customUrl));
-            addQloudWidget(inputBox);
-
-            addQloudWidget(McCompat.createButton(
-                    x + panelW - 132, 48, 132, 20,
-                    Component.literal(linked ? "Approve Web Code" : "Save Custom URL"),
-                    () -> {
-                        if (linked) {
-                            approveBrowserCode();
-                        } else {
-                            saveCustomServerUrl();
+            if (pending) {
+                addQloudWidget(McCompat.createButton(
+                        x, 48, 170, 20,
+                        Component.literal("Check Approval Status"),
+                        this::checkPendingApproval
+                ));
+                inputBox = new EditBox(font, x + 178, 48, panelW - 318, 20, Component.literal("Recovery Key"));
+                inputBox.setMaxLength(120);
+                addQloudWidget(inputBox);
+                addQloudWidget(McCompat.createButton(
+                        x + panelW - 132, 48, 132, 20,
+                        Component.literal("Unlock w/ Key"),
+                        this::unlockWithRecoveryKey
+                ));
+            } else {
+                addQloudWidget(McCompat.createButton(
+                        x, 48, 170, 20,
+                        Component.literal(trusted ? "Pull Cloud Profiles" : "Link Minecraft Account"),
+                        () -> {
+                            if (trusted) {
+                                triggerPullProfiles();
+                            } else {
+                                triggerLinkAccount();
+                            }
                         }
-                    }
-            ));
+                ));
+
+                inputBox = new EditBox(font, x + 178, 48, panelW - 318, 20, Component.literal("Code or Server URL"));
+                inputBox.setMaxLength(120);
+                String customUrl = service.config().customServerUrl();
+                inputBox.setValue(trusted ? "" : (customUrl == null ? "" : customUrl));
+                addQloudWidget(inputBox);
+
+                addQloudWidget(McCompat.createButton(
+                        x + panelW - 132, 48, 132, 20,
+                        Component.literal(trusted ? "Approve Web Code" : "Save Custom URL"),
+                        () -> {
+                            if (trusted) {
+                                approveBrowserCode();
+                            } else {
+                                saveCustomServerUrl();
+                            }
+                        }
+                ));
+
+                if (trusted) {
+                    addQloudWidget(McCompat.createButton(
+                            x + 178, 76, 150, 20,
+                            Component.literal("Refresh Devices"),
+                            this::refreshCloudDevices
+                    ));
+                }
+            }
 
             addQloudWidget(McCompat.createButton(
                     x, 76, 170, 20,
@@ -179,6 +221,9 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
         this.activeTab = next;
         this.targetScrollOffset = 0;
         this.scrollOffset = 0;
+        if (next == Tab.CLOUD && service.config().isTrusted()) {
+            refreshCloudDevices();
+        }
         init();
     }
 
@@ -197,23 +242,119 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
         }
     }
 
+    private void reviewRemoteProfile(LocalProfile remoteProfile) {
+        try {
+            var diff = service.previewApply(remoteProfile);
+            McCompat.setScreen(new QloudDiffPreviewScreen(this, service, remoteProfile, diff));
+        } catch (IOException e) {
+            showBanner("Preview failed: " + e.getMessage(), 0xFFEF4444);
+        }
+    }
+
     private void triggerLinkAccount() {
         showBanner("Verifying with Mojang session server...", 0xFF38BDF8);
-        service.linkAccountAsync().whenComplete((recoveryKey, err) -> {
+        service.linkAccountAsync().whenComplete((outcome, err) -> {
             if (minecraft == null) {
                 return;
             }
             minecraft.execute(() -> {
                 if (err != null) {
                     showBanner("Link failed: " + err.getMessage(), 0xFFEF4444);
+                } else if (outcome.pendingApproval()) {
+                    showBanner("Device pending approval! Fingerprint: " + outcome.fingerprint(), 0xFFF59E0B);
+                    init();
                 } else {
-                    recoveryKeyNotice = recoveryKey;
+                    recoveryKeyNotice = outcome.recoveryKey();
                     service.startSseIfLinked(() -> McCompat.showToast(
                             Component.translatable("qloudsettings.toast.remote_title"),
                             Component.translatable("qloudsettings.toast.remote_body")
                     ));
                     showBanner("Account linked! Save your one-time recovery key below.", 0xFF22C55E);
                     init();
+                }
+            });
+        });
+    }
+
+    private void checkPendingApproval() {
+        service.checkPendingApprovalAsync().whenComplete((trusted, err) -> {
+            if (minecraft == null) {
+                return;
+            }
+            minecraft.execute(() -> {
+                if (err != null) {
+                    showBanner("Check failed: " + err.getMessage(), 0xFFEF4444);
+                } else if (Boolean.TRUE.equals(trusted)) {
+                    service.startSseIfLinked(() -> McCompat.showToast(
+                            Component.translatable("qloudsettings.toast.remote_title"),
+                            Component.translatable("qloudsettings.toast.remote_body")
+                    ));
+                    triggerPullProfiles();
+                    showBanner("Device approved & vault unlocked!", 0xFF22C55E);
+                    init();
+                } else {
+                    showBanner("Still waiting for approval from a linked device.", 0xFFF59E0B);
+                }
+            });
+        });
+    }
+
+    private void unlockWithRecoveryKey() {
+        String key = inputBox != null ? inputBox.getValue().trim() : "";
+        if (key.isEmpty()) {
+            showBanner("Paste your recovery key first.", 0xFFF59E0B);
+            return;
+        }
+        service.recoverWithKeyAsync(key).whenComplete((ignored, err) -> {
+            if (minecraft == null) {
+                return;
+            }
+            minecraft.execute(() -> {
+                if (err != null) {
+                    showBanner("Recovery failed: " + err.getMessage(), 0xFFEF4444);
+                } else {
+                    service.startSseIfLinked(() -> McCompat.showToast(
+                            Component.translatable("qloudsettings.toast.remote_title"),
+                            Component.translatable("qloudsettings.toast.remote_body")
+                    ));
+                    triggerPullProfiles();
+                    showBanner("Device unlocked with recovery key!", 0xFF22C55E);
+                    init();
+                }
+            });
+        });
+    }
+
+    private void triggerPullProfiles() {
+        showBanner("Checking cloud profiles...", 0xFF38BDF8);
+        service.pullCloudProfilesAsync().whenComplete((outcome, err) -> {
+            if (minecraft == null) {
+                return;
+            }
+            minecraft.execute(() -> {
+                if (err != null) {
+                    showBanner("Pull failed: " + err.getMessage(), 0xFFEF4444);
+                } else {
+                    refreshData();
+                    if (outcome.updatedProfiles().isEmpty()) {
+                        showBanner("Cloud profiles are up to date.", 0xFF2DD4BF);
+                    } else {
+                        showBanner("Pulled " + outcome.updatedProfiles().size() + " updated profile(s)!", 0xFF22C55E);
+                    }
+                    init();
+                }
+            });
+        });
+    }
+
+    private void refreshCloudDevices() {
+        service.listDevicesAsync().whenComplete((list, err) -> {
+            if (minecraft == null) {
+                return;
+            }
+            minecraft.execute(() -> {
+                if (err == null) {
+                    cloudDevices = list;
                 }
             });
         });
@@ -234,6 +375,7 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
                     showBanner("Approval failed: " + err.getMessage(), 0xFFEF4444);
                 } else {
                     showBanner("Approved browser device " + code.toUpperCase(), 0xFF22C55E);
+                    refreshCloudDevices();
                 }
             });
         });
@@ -243,7 +385,7 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
         String url = inputBox != null ? inputBox.getValue().trim() : "";
         try {
             service.updateConfig(service.config().withCustomServerUrl(url));
-            showBanner(url.isEmpty() ? "Using official manifest server." : "Saved custom server URL.", 0xFF2DD4BF);
+            showBanner(url.isEmpty() ? "Cleared custom server URL." : "Saved custom server URL.", 0xFF2DD4BF);
         } catch (IOException e) {
             showBanner("Failed to save URL: " + e.getMessage(), 0xFFEF4444);
         }
@@ -274,6 +416,34 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
         if (activeTab == Tab.MODS) {
             return handleModListClick(x, panelW, listTop, mouseX, mouseY);
         }
+        if (activeTab == Tab.CLOUD) {
+            return handleCloudDeviceClick(x, panelW, mouseX, mouseY);
+        }
+        return false;
+    }
+
+    private boolean handleCloudDeviceClick(int x, int panelW, double mouseX, double mouseY) {
+        int curY = 198;
+        for (QloudService.DeviceListItem dev : cloudDevices) {
+            if ("pending".equals(dev.trust())) {
+                if (mouseY >= curY + 4 && mouseY <= curY + 24 && mouseX >= x + panelW - 88 && mouseX <= x + panelW - 8) {
+                    service.approvePendingDeviceAsync(dev.id(), dev.x25519PubB64()).whenComplete((ignored, err) -> {
+                        if (minecraft != null) {
+                            minecraft.execute(() -> {
+                                if (err != null) {
+                                    showBanner("Approve failed: " + err.getMessage(), 0xFFEF4444);
+                                } else {
+                                    showBanner("Approved " + dev.deviceName() + " (" + dev.fingerprint() + ")", 0xFF22C55E);
+                                    refreshCloudDevices();
+                                }
+                            });
+                        }
+                    });
+                    return true;
+                }
+                curY += 32;
+            }
+        }
         return false;
     }
 
@@ -295,22 +465,17 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
                 return true;
             }
             if (mouseX >= x + panelW - 68 && mouseX <= x + panelW - 8) {
-                try {
-                    service.exportPortableShareJson(profile).thenAccept(json -> {
-                        if (minecraft != null) {
-                            minecraft.execute(() -> {
-                                minecraft.keyboardHandler.setClipboard(json);
-                                showBanner("Copied portable profile JSON to clipboard.", 0xFF38BDF8);
-                            });
-                        }
-                    });
-                } catch (Exception e) {
-                    showBanner(e.getMessage(), 0xFFEF4444);
-                }
+                service.exportPortableShareJson(profile).thenAccept(json -> {
+                    if (minecraft != null) {
+                        minecraft.execute(() -> {
+                            minecraft.keyboardHandler.setClipboard(json);
+                            showBanner("Copied portable profile JSON to clipboard.", 0xFF38BDF8);
+                        });
+                    }
+                });
                 return true;
             }
         }
-        // Backup restore clicks
         curY += 18;
         for (LocalBackupStore.BackupEntry backup : backups) {
             int rowY = curY;
@@ -397,6 +562,16 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
     private void renderProfilesTab(UiCanvas canvas, int x, int panelW, int listTop, int listBottom, int mouseX, int mouseY) {
         int curY = listTop - (int) Math.round(scrollOffset);
         String activeId = service.config().activeProfileId();
+        LocalProfile remotePending = service.pendingRemoteUpdate();
+
+        if (remotePending != null && curY <= listBottom) {
+            canvas.fillCard(x, curY, panelW, 28, 0xF0064E3B, 0xFF2DD4BF, 0xFF2DD4BF);
+            canvas.drawText(
+                    "Cloud update ready for '" + remotePending.name() + "' — click 'Review Remote Update' below.",
+                    x + 10, curY + 10, 0xFFCCFBF1
+            );
+            curY += 34;
+        }
 
         if (profiles.isEmpty()) {
             canvas.fillCard(x, curY, panelW, 42, 0xE60F172A, 0xFF1E293B, 0xFF38BDF8);
@@ -489,13 +664,18 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
     private void renderCloudTab(UiCanvas canvas, int x, int panelW, int topY) {
         var cfg = service.config();
         var manifest = service.currentManifestOrFallback();
-        String activeApi = net.q7sa.qloudsettings.core.sync.SyncEngine.resolveApiUrl(cfg);
+        String activeApi = SyncEngine.resolveApiUrl(cfg);
 
-        canvas.fillCard(x, topY, panelW, 82, 0xE60F172A, 0xFF1E293B, cfg.cloudLinked() ? 0xFF22C55E : 0xFF64748B);
-        if (cfg.cloudLinked()) {
-            canvas.drawText("Status: Linked E2E Vault (" + cfg.linkedAccountName() + ")", x + 12, topY + 10, 0xFF86EFAC);
-            canvas.drawText("Device: " + cfg.deviceName() + "  ·  API: " + (activeApi != null ? activeApi : "unconfigured"), x + 12, topY + 26, 0xFFCBD5E1);
-            canvas.drawText("Encryption: X25519 + HKDF-SHA256 + AES-256-GCM (Server sees ciphertext only)", x + 12, topY + 42, 0xFF94A3B8);
+        int accent = cfg.isTrusted() ? 0xFF22C55E : (cfg.isPendingApproval() ? 0xFFF59E0B : 0xFF64748B);
+        canvas.fillCard(x, topY, panelW, 82, 0xE60F172A, 0xFF1E293B, accent);
+        if (cfg.isTrusted()) {
+            canvas.drawText("Status: Trusted E2E Vault (" + cfg.linkedAccountName() + ")", x + 12, topY + 10, 0xFF86EFAC);
+            canvas.drawText("Device: " + cfg.deviceName() + " · API: " + (activeApi != null ? activeApi : "unconfigured"), x + 12, topY + 26, 0xFFCBD5E1);
+            canvas.drawText("Encryption: X25519 + HKDF-SHA256 + AES-256-GCM (Secrets stored outside config/)", x + 12, topY + 42, 0xFF94A3B8);
+        } else if (cfg.isPendingApproval()) {
+            canvas.drawText("Status: Pending Approval (" + cfg.linkedAccountName() + ")", x + 12, topY + 10, 0xFFFDE68A);
+            canvas.drawText("Fingerprint: " + service.currentDeviceFingerprint(), x + 12, topY + 26, 0xFFFEF3C7);
+            canvas.drawText("Approve on another linked device OR paste your Recovery Key above.", x + 12, topY + 42, 0xFF94A3B8);
         } else {
             canvas.drawText("Status: Offline Local-Only Mode (Zero network traffic)", x + 12, topY + 10, 0xFFF8FAFC);
             canvas.drawText(
@@ -507,17 +687,30 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
             canvas.drawText("Web Dashboard: " + (manifest.web() != null ? manifest.web() : "https://qloud.q7sa.net"), x + 12, topY + 42, 0xFF94A3B8);
         }
 
+        int nextY = topY + 90;
         if (recoveryKeyNotice != null) {
-            canvas.fillCard(x, topY + 90, panelW, 44, 0xF0451A03, 0xFFF59E0B, 0xFFFBBF24);
-            canvas.drawText("SAVE RECOVERY KEY (shown once — no operator recovery):", x + 12, topY + 98, 0xFFFDE68A);
-            canvas.drawText(recoveryKeyNotice, x + 12, topY + 114, 0xFFFFFFFF);
+            canvas.fillCard(x, nextY, panelW, 44, 0xF0451A03, 0xFFF59E0B, 0xFFFBBF24);
+            canvas.drawText("SAVE RECOVERY KEY (shown once — no operator recovery):", x + 12, nextY + 8, 0xFFFDE68A);
+            canvas.drawText(recoveryKeyNotice, x + 12, nextY + 24, 0xFFFFFFFF);
+            nextY += 52;
+        }
+
+        if (cfg.isTrusted()) {
+            for (QloudService.DeviceListItem dev : cloudDevices) {
+                if ("pending".equals(dev.trust())) {
+                    canvas.fillCard(x, nextY, panelW, 28, 0xE61E1B4B, 0xFFF59E0B, 0xFFF59E0B);
+                    canvas.drawText("Pending: " + dev.deviceName() + " [" + dev.fingerprint() + "]", x + 10, nextY + 10, 0xFFFDE68A);
+                    canvas.fillCard(x + panelW - 88, nextY + 4, 80, 20, 0xFF065F46, 0xFF34D399, 0);
+                    canvas.drawCenteredText("Approve", x + panelW - 48, nextY + 10, 0xFFECFDF5);
+                    nextY += 32;
+                }
+            }
         }
 
         if (showSupportDetails) {
-            int sy = topY + (recoveryKeyNotice != null ? 142 : 90);
-            canvas.fillCard(x, sy, panelW, 56, 0xE60F172A, 0xFF2DD4BF, 0xFF2DD4BF);
-            canvas.drawText("Support Qloud Settings (100% optional, zero features locked):", x + 12, sy + 10, 0xFF99F6E4);
-            canvas.drawText("Donations help cover homelab storage, domain, and backups: " + manifest.donateUrl(), x + 12, sy + 28, 0xFFE2E8F0);
+            canvas.fillCard(x, nextY, panelW, 56, 0xE60F172A, 0xFF2DD4BF, 0xFF2DD4BF);
+            canvas.drawText("Support Qloud Settings (100% optional, zero features locked):", x + 12, nextY + 10, 0xFF99F6E4);
+            canvas.drawText("Donations help cover homelab storage, domain, and backups: " + manifest.donateUrl(), x + 12, nextY + 28, 0xFFE2E8F0);
         }
     }
 }

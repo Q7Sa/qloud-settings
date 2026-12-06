@@ -38,19 +38,19 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyPair;
+import java.security.PrivateKey;
 import java.util.Base64;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
 /**
  * Coordinates local profiles, automatic backups, Golden/Silver/Dirt mod scanning,
- * and opt-in end-to-end encrypted cloud sync.
+ * OS-private secret storage, and opt-in end-to-end encrypted cloud sync (API v1.1).
  * Zero network traffic occurs until the user explicitly links an account.
  */
 public final class QloudService {
@@ -69,7 +69,14 @@ public final class QloudService {
     private ClientConfig config;
     private DeviceSecrets secrets;
     private QloudApiClient.SseHandle sseHandle;
-    private volatile String latestRemoteNotice;
+    private volatile String lastEtag;
+    private volatile LocalProfile pendingRemoteUpdate;
+
+    public record LinkOutcome(boolean pendingApproval, String recoveryKey, String fingerprint) {
+    }
+
+    public record DeviceListItem(String id, String deviceName, String x25519PubB64, String fingerprint, String trust) {
+    }
 
     public QloudService(Path gameDir, KeyRegistry keyRegistry, KnownModsRegistry knownModsRegistry) throws IOException {
         this.gameDir = gameDir;
@@ -115,7 +122,27 @@ public final class QloudService {
         secretStore.save(next);
     }
 
-    public void startSseIfLinked(Runnable onRemoteUpdate) {
+    private synchronized void reloadState() throws IOException {
+        this.config = configStore.load();
+        this.secrets = secretStore.load();
+    }
+
+    public LocalProfile pendingRemoteUpdate() {
+        return pendingRemoteUpdate;
+    }
+
+    public void clearPendingRemoteUpdate() {
+        this.pendingRemoteUpdate = null;
+    }
+
+    public String currentDeviceFingerprint() {
+        if (secrets.deviceX25519PublicBase64() == null || secrets.deviceX25519PublicBase64().isBlank()) {
+            return "not-generated";
+        }
+        return VaultCrypto.keyFingerprint(Base64.getDecoder().decode(secrets.deviceX25519PublicBase64()));
+    }
+
+    public void startSseIfLinked(Runnable onRemoteProfileUpdated) {
         if (!config.isTrusted() || secrets.deviceToken() == null || sseHandle != null) {
             return;
         }
@@ -126,20 +153,23 @@ public final class QloudService {
         QloudApiClient api = new QloudApiClient(QloudApiClient.createDefaultHttpClient(), apiUrl);
         sseHandle = api.subscribeEvents(
                 secrets.deviceToken(),
-                data -> {
-                    latestRemoteNotice = data;
-                    if (onRemoteUpdate != null) {
-                        onRemoteUpdate.run();
+                evt -> {
+                    if ("profile.updated".equals(evt.type())) {
+                        if (config.deviceId() != null && config.deviceId().equals(evt.sourceDeviceId())) {
+                            return;
+                        }
+                        pullCloudProfilesAsync().thenAccept(outcome -> {
+                            if (!outcome.updatedProfiles().isEmpty()) {
+                                pendingRemoteUpdate = outcome.updatedProfiles().get(0);
+                                if (onRemoteProfileUpdated != null) {
+                                    onRemoteProfileUpdated.run();
+                                }
+                            }
+                        });
                     }
                 },
                 err -> LOGGER.debug("SSE background status: {}", err.getMessage())
         );
-    }
-
-    public String pollRemoteNotice() {
-        String notice = latestRemoteNotice;
-        latestRemoteNotice = null;
-        return notice;
     }
 
     public OptionsDocument readCurrentOptions() throws IOException {
@@ -220,11 +250,20 @@ public final class QloudService {
         updateConfig(config.withActiveProfileId(saved.id()));
 
         if (config.isTrusted()) {
-            String baseSnap = saved.history().size() >= 2
-                    ? saved.history().get(saved.history().size() - 2).snapshotId()
-                    : null;
-            syncEngine.scheduleProfilePush(config, secrets, saved, baseSnap, null, err ->
-                    LOGGER.warn("Offline queued sync for {}: {}", saved.name(), err));
+            syncEngine.scheduleProfilePush(
+                    configStore,
+                    secretStore,
+                    profileStore,
+                    keyRegistry,
+                    saved,
+                    outcome -> {
+                        try {
+                            reloadState();
+                        } catch (IOException ignored) {
+                        }
+                    },
+                    err -> LOGGER.warn("Offline queued sync for {}: {}", saved.name(), err)
+            );
         }
         return saved;
     }
@@ -302,6 +341,9 @@ public final class QloudService {
             }
         }
 
+        if (pendingRemoteUpdate != null && pendingRemoteUpdate.id().equals(profile.id())) {
+            pendingRemoteUpdate = null;
+        }
         updateConfig(config.withActiveProfileId(profile.id()));
         McCompat.reloadOptionsLive(needsReload);
         return new ApplyOutcome(count, needsReload, needsRestart, List.copyOf(warnings));
@@ -327,7 +369,6 @@ public final class QloudService {
             try {
                 return ServiceManifest.fromJson(config.cachedManifestJson());
             } catch (RuntimeException ignored) {
-                // Fall back below
             }
         }
         return new ServiceManifest(
@@ -347,11 +388,7 @@ public final class QloudService {
         );
     }
 
-    /**
-     * Explicit user-triggered account linking via Mojang hasJoined + E2E vault key generation.
-     * Returns the one-time Recovery Key to show the player.
-     */
-    public CompletableFuture<String> linkAccountAsync() {
+    public CompletableFuture<LinkOutcome> linkAccountAsync() {
         return CompletableFuture.supplyAsync(() -> {
             try {
                 var http = QloudApiClient.createDefaultHttpClient();
@@ -377,39 +414,167 @@ public final class QloudService {
                 new MojangSessionClient(http).joinServer(session.accessToken(), session.uuid(), nonce);
 
                 KeyPair x25519 = VaultCrypto.generateX25519KeyPair();
-                String pubB64 = Base64.getEncoder().encodeToString(VaultCrypto.exportRawPublicKey(x25519.getPublic()));
+                byte[] rawPub = VaultCrypto.exportRawPublicKey(x25519.getPublic());
+                String pubB64 = Base64.getEncoder().encodeToString(rawPub);
                 String privB64 = Base64.getEncoder().encodeToString(x25519.getPrivate().getEncoded());
+                String fingerprint = VaultCrypto.keyFingerprint(rawPub);
+
+                byte[] tempVaultKey = VaultCrypto.generateVaultKey();
+                String verifierB64 = VaultCrypto.recoveryVerifier(tempVaultKey);
 
                 QloudApiClient.AuthTokens tokens = api.verifyChallenge(
                         session.uuid(),
                         session.username(),
                         nonce,
                         config.deviceName(),
-                        pubB64
+                        pubB64,
+                        verifierB64
                 );
 
-                byte[] vaultKey = secrets.hasVaultKey()
-                        ? Base64.getDecoder().decode(secrets.vaultKeyBase64())
-                        : VaultCrypto.generateVaultKey();
-                String vaultB64 = Base64.getEncoder().encodeToString(vaultKey);
-                String recoveryKey = VaultCrypto.encodeRecoveryKey(vaultKey);
+                if (tokens.accountIsNew() && "trusted".equals(tokens.trust())) {
+                    String vaultB64 = Base64.getEncoder().encodeToString(tempVaultKey);
+                    String recoveryKey = VaultCrypto.encodeRecoveryKey(tempVaultKey);
+                    updateSecrets(new DeviceSecrets(vaultB64, privB64, pubB64, tokens.deviceToken(), tokens.refreshToken()));
+                    updateConfig(config.withCloudAccount(
+                            true, "trusted", tokens.deviceId(), config.deviceName(), tokens.uuid(), tokens.username()
+                    ));
+                    return new LinkOutcome(false, recoveryKey, fingerprint);
+                }
 
-                updateSecrets(new DeviceSecrets(
-                        vaultB64,
-                        privB64,
-                        pubB64,
-                        tokens.deviceToken(),
-                        tokens.refreshToken()
-                ));
+                // Existing account -> pending approval (discard temporary vault key)
+                updateSecrets(new DeviceSecrets(null, privB64, pubB64, tokens.deviceToken(), tokens.refreshToken()));
                 updateConfig(config.withCloudAccount(
-                        true,
-                        "trusted",
-                        tokens.deviceId(),
-                        config.deviceName(),
-                        tokens.uuid(),
-                        tokens.username()
+                        true, "pending", tokens.deviceId(), config.deviceName(), tokens.uuid(), tokens.username()
                 ));
-                return recoveryKey;
+                return new LinkOutcome(true, null, fingerprint);
+            } catch (Exception e) {
+                throw new RuntimeException(e.getMessage(), e);
+            }
+        });
+    }
+
+    public CompletableFuture<Boolean> checkPendingApprovalAsync() {
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                if (!config.isPendingApproval() || secrets.deviceToken() == null) {
+                    return config.isTrusted();
+                }
+                String apiUrl = SyncEngine.resolveApiUrl(config);
+                if (apiUrl == null) {
+                    return false;
+                }
+                QloudApiClient api = new QloudApiClient(QloudApiClient.createDefaultHttpClient(), apiUrl);
+                QloudApiClient.SelfDeviceInfo self = syncEngine.callWithRefresh(
+                        api, secrets, secretStore, QloudApiClient::getSelfDevice
+                );
+                reloadState();
+                if ("trusted".equals(self.trust())) {
+                    if (self.wrappedVaultKey() != null && secrets.deviceX25519PrivateBase64() != null) {
+                        PrivateKey priv = VaultCrypto.importPkcs8X25519PrivateKey(
+                                Base64.getDecoder().decode(secrets.deviceX25519PrivateBase64())
+                        );
+                        byte[] vaultKey = VaultCrypto.unwrapVaultKey(self.wrappedVaultKey(), priv);
+                        updateSecrets(secrets.withVaultKey(Base64.getEncoder().encodeToString(vaultKey)));
+                    }
+                    updateConfig(config.withDeviceTrust("trusted"));
+                    return true;
+                }
+                return false;
+            } catch (Exception e) {
+                throw new RuntimeException(e.getMessage(), e);
+            }
+        });
+    }
+
+    public CompletableFuture<Void> recoverWithKeyAsync(String recoveryKey) {
+        return CompletableFuture.runAsync(() -> {
+            try {
+                String apiUrl = SyncEngine.resolveApiUrl(config);
+                if (apiUrl == null) {
+                    throw new IllegalStateException("Set a Custom Server URL first.");
+                }
+                byte[] vaultKey = VaultCrypto.decodeRecoveryKey(recoveryKey);
+                String verifierB64 = VaultCrypto.recoveryVerifier(vaultKey);
+                QloudApiClient api = new QloudApiClient(QloudApiClient.createDefaultHttpClient(), apiUrl);
+                syncEngine.callWithRefresh(
+                        api, secrets, secretStore, (client, token) -> client.recoverWithVerifier(token, verifierB64)
+                );
+                reloadState();
+                updateSecrets(secrets.withVaultKey(Base64.getEncoder().encodeToString(vaultKey)));
+                updateConfig(config.withDeviceTrust("trusted"));
+            } catch (Exception e) {
+                throw new RuntimeException(e.getMessage(), e);
+            }
+        });
+    }
+
+    public CompletableFuture<SyncEngine.PullOutcome> pullCloudProfilesAsync() {
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                SyncEngine.PullOutcome outcome = syncEngine.pullUpdates(
+                        config, secrets, configStore, secretStore, profileStore, keyRegistry, lastEtag
+                );
+                if (outcome.etag() != null) {
+                    lastEtag = outcome.etag();
+                }
+                reloadState();
+                if (!outcome.updatedProfiles().isEmpty()) {
+                    pendingRemoteUpdate = outcome.updatedProfiles().get(0);
+                }
+                return outcome;
+            } catch (Exception e) {
+                throw new RuntimeException(e.getMessage(), e);
+            }
+        });
+    }
+
+    public CompletableFuture<List<DeviceListItem>> listDevicesAsync() {
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                String apiUrl = SyncEngine.resolveApiUrl(config);
+                if (apiUrl == null || !config.isTrusted()) {
+                    return List.of();
+                }
+                QloudApiClient api = new QloudApiClient(QloudApiClient.createDefaultHttpClient(), apiUrl);
+                List<QloudApiClient.DeviceSummary> raw = syncEngine.callWithRefresh(
+                        api, secrets, secretStore, QloudApiClient::listDevices
+                );
+                reloadState();
+                return raw.stream().map(d -> new DeviceListItem(
+                        d.id(),
+                        d.deviceName(),
+                        d.x25519PubB64(),
+                        VaultCrypto.keyFingerprint(Base64.getDecoder().decode(d.x25519PubB64())),
+                        d.trust()
+                )).toList();
+            } catch (Exception e) {
+                throw new RuntimeException(e.getMessage(), e);
+            }
+        });
+    }
+
+    public CompletableFuture<Void> approvePendingDeviceAsync(String deviceId, String targetX25519PubB64) {
+        return CompletableFuture.runAsync(() -> {
+            try {
+                if (!config.isTrusted() || !secrets.hasVaultKey()) {
+                    throw new IllegalStateException("Only a trusted device can approve pending devices.");
+                }
+                String apiUrl = SyncEngine.resolveApiUrl(config);
+                if (apiUrl == null) {
+                    throw new IllegalStateException("Set a Custom Server URL first.");
+                }
+                byte[] vaultKey = Base64.getDecoder().decode(secrets.vaultKeyBase64());
+                VaultCrypto.WrappedVaultKey wrapped = VaultCrypto.wrapVaultKey(
+                        vaultKey, Base64.getDecoder().decode(targetX25519PubB64)
+                );
+                QloudApiClient api = new QloudApiClient(QloudApiClient.createDefaultHttpClient(), apiUrl);
+                syncEngine.callWithRefresh(
+                        api, secrets, secretStore, (client, token) -> {
+                            client.approvePendingDevice(token, deviceId, wrapped);
+                            return null;
+                        }
+                );
+                reloadState();
             } catch (Exception e) {
                 throw new RuntimeException(e.getMessage(), e);
             }
@@ -420,7 +585,7 @@ public final class QloudService {
         return CompletableFuture.runAsync(() -> {
             try {
                 if (!config.isTrusted() || !secrets.hasVaultKey()) {
-                    throw new IllegalStateException("Link your Minecraft account first.");
+                    throw new IllegalStateException("Link and trust your Minecraft account first.");
                 }
                 String cleanCode = code.trim().toUpperCase();
                 String apiUrl = SyncEngine.resolveApiUrl(config);
@@ -428,7 +593,9 @@ public final class QloudService {
                     throw new IllegalStateException("Official manifest signing keys are not configured; set a Custom Server URL.");
                 }
                 QloudApiClient api = new QloudApiClient(QloudApiClient.createDefaultHttpClient(), apiUrl);
-                Map<String, Object> pending = api.getPendingLink(secrets.deviceToken(), cleanCode);
+                Map<String, Object> pending = syncEngine.callWithRefresh(
+                        api, secrets, secretStore, (client, token) -> client.getPendingLink(token, cleanCode)
+                );
                 String targetPubB64 = (String) pending.get("x25519PubB64");
                 if (targetPubB64 == null || targetPubB64.isBlank()) {
                     throw new IllegalStateException("Pending link is missing device X25519 public key.");
@@ -437,11 +604,13 @@ public final class QloudService {
                 VaultCrypto.WrappedVaultKey wrapped = VaultCrypto.wrapVaultKey(
                         vaultKey, Base64.getDecoder().decode(targetPubB64)
                 );
-                Map<String, Object> wrappedObj = new LinkedHashMap<>();
-                wrappedObj.put("ephemeralPubB64", wrapped.ephemeralPubB64());
-                wrappedObj.put("nonceB64", wrapped.nonceB64());
-                wrappedObj.put("ciphertextB64", wrapped.ciphertextB64());
-                api.approveLinkCode(secrets.deviceToken(), cleanCode, wrappedObj);
+                syncEngine.callWithRefresh(
+                        api, secrets, secretStore, (client, token) -> {
+                            client.approveLinkCode(token, cleanCode, wrapped);
+                            return null;
+                        }
+                );
+                reloadState();
             } catch (Exception e) {
                 throw new RuntimeException(e.getMessage(), e);
             }

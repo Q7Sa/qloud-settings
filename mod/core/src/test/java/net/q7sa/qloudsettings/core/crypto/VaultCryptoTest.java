@@ -61,4 +61,25 @@ class VaultCryptoTest {
         assertNotEquals(h1, VaultCrypto.contentHash(k2, data));
         assertEquals(64, h1.length());
     }
+
+    @Test
+    void recoveryVerifierSnapshotIdAndAadMatchContract() {
+        byte[] k = VaultCrypto.generateVaultKey();
+        String v1 = VaultCrypto.recoveryVerifier(k);
+        assertEquals(v1, VaultCrypto.recoveryVerifier(k));
+        assertEquals(44, v1.length());
+        assertTrue(v1.endsWith("="));
+
+        String snapId = VaultCrypto.newSnapshotId();
+        assertTrue(snapId.matches("^snap_[0-9a-f]{32}$"));
+
+        assertEquals(
+                "qloud:v1:pvp:" + snapId + ":root:4820",
+                VaultCrypto.snapshotAad("pvp", snapId, null, 4820)
+        );
+        assertEquals(
+                "qloud:v1:pvp:" + snapId + ":snap_0000:4820",
+                VaultCrypto.snapshotAad("pvp", snapId, "snap_0000", 4820)
+        );
+    }
 }

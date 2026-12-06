@@ -235,6 +235,43 @@ public final class VaultCrypto {
         return toHex(mac);
     }
 
+    /**
+     * Recovery verifier (API contract §4): Base64(HKDF-SHA256(vaultKey, none, "qloud:recovery-verifier:v1", 32)).
+     */
+    public static String recoveryVerifier(byte[] vaultKey) {
+        if (vaultKey == null || vaultKey.length != KEY_BYTES) {
+            throw new IllegalArgumentException("Expected 32-byte vault key");
+        }
+        byte[] verifier = HkdfSha256.deriveKey(
+                vaultKey,
+                null,
+                "qloud:recovery-verifier:v1".getBytes(StandardCharsets.UTF_8),
+                KEY_BYTES
+        );
+        return Base64.getEncoder().encodeToString(verifier);
+    }
+
+    /**
+     * Client-generated snapshot id (API contract §3): {@code snap_} + 32 random lowercase hex chars.
+     */
+    public static String newSnapshotId() {
+        byte[] bytes = new byte[16];
+        RANDOM.nextBytes(bytes);
+        return "snap_" + toHex(bytes);
+    }
+
+    /**
+     * Canonical snapshot AAD (API contract §3):
+     * {@code qloud:v1:<profileId>:<snapshotId>:<baseSnapshotId or "root">:<dataVersion>}.
+     */
+    public static String snapshotAad(String profileId, String snapshotId, String baseSnapshotId, int dataVersion) {
+        return "qloud:v1:"
+                + profileId
+                + ":" + snapshotId
+                + ":" + (baseSnapshotId == null || baseSnapshotId.isBlank() ? "root" : baseSnapshotId)
+                + ":" + dataVersion;
+    }
+
     public static String keyFingerprint(byte[] rawPublicKey) {
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256").digest(rawPublicKey);
