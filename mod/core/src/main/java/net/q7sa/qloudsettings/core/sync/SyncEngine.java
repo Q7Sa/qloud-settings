@@ -3,6 +3,7 @@ package net.q7sa.qloudsettings.core.sync;
 import net.q7sa.qloudsettings.core.crypto.VaultCrypto;
 import net.q7sa.qloudsettings.core.json.MiniJson;
 import net.q7sa.qloudsettings.core.storage.ClientConfig;
+import net.q7sa.qloudsettings.core.storage.DeviceSecrets;
 import net.q7sa.qloudsettings.core.storage.LocalProfile;
 
 import java.io.IOException;
@@ -41,12 +42,13 @@ public final class SyncEngine {
 
     public synchronized void scheduleProfilePush(
             ClientConfig config,
+            DeviceSecrets secrets,
             LocalProfile profile,
             String baseSnapshotId,
             Runnable onSynced,
             java.util.function.Consumer<String> onOfflineQueued
     ) {
-        if (!config.cloudLinked() || config.vaultKeyBase64() == null || config.deviceToken() == null) {
+        if (!config.cloudLinked() || !secrets.hasVaultKey() || secrets.deviceToken() == null) {
             return;
         }
         if (pendingDebounce != null) {
@@ -54,7 +56,7 @@ public final class SyncEngine {
         }
         pendingDebounce = scheduler.schedule(() -> {
             try {
-                pushOrQueue(config, profile, baseSnapshotId);
+                pushOrQueue(config, secrets, profile, baseSnapshotId);
                 if (onSynced != null) {
                     onSynced.run();
                 }
@@ -66,21 +68,21 @@ public final class SyncEngine {
         }, 1200L, TimeUnit.MILLISECONDS);
     }
 
-    public CompletableFuture<Void> pushOrQueueAsync(ClientConfig config, LocalProfile profile, String baseSnapshotId) {
+    public CompletableFuture<Void> pushOrQueueAsync(ClientConfig config, DeviceSecrets secrets, LocalProfile profile, String baseSnapshotId) {
         return CompletableFuture.runAsync(() -> {
             try {
-                pushOrQueue(config, profile, baseSnapshotId);
+                pushOrQueue(config, secrets, profile, baseSnapshotId);
             } catch (IOException e) {
                 throw new RuntimeException(e);
             }
         }, scheduler);
     }
 
-    public void pushOrQueue(ClientConfig config, LocalProfile profile, String baseSnapshotId) throws IOException {
-        if (!config.cloudLinked() || config.vaultKeyBase64() == null) {
+    public void pushOrQueue(ClientConfig config, DeviceSecrets secrets, LocalProfile profile, String baseSnapshotId) throws IOException {
+        if (!config.cloudLinked() || !secrets.hasVaultKey()) {
             return;
         }
-        byte[] vaultKey = Base64.getDecoder().decode(config.vaultKeyBase64());
+        byte[] vaultKey = Base64.getDecoder().decode(secrets.vaultKeyBase64());
         boolean fullSnapshot = (saveCounter % FULL_SNAPSHOT_INTERVAL) == 0;
         saveCounter++;
 
@@ -108,7 +110,7 @@ public final class SyncEngine {
         envelope.put("profileName", profile.name());
 
         String apiUrl = resolveApiUrl(config);
-        if (apiUrl == null || config.deviceToken() == null) {
+        if (apiUrl == null || secrets.deviceToken() == null) {
             queue.enqueue(new OfflineSyncQueue.QueuedUpload(
                     profile.id(),
                     baseSnapshotId,
@@ -121,7 +123,7 @@ public final class SyncEngine {
 
         QloudApiClient api = new QloudApiClient(QloudApiClient.createDefaultHttpClient(), apiUrl);
         try {
-            api.putSnapshot(config.deviceToken(), profile.id(), envelope);
+            api.putSnapshot(secrets.deviceToken(), profile.id(), envelope);
         } catch (Exception e) {
             queue.enqueue(new OfflineSyncQueue.QueuedUpload(
                     profile.id(),

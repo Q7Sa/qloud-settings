@@ -15,7 +15,8 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * Loads and atomically saves {@link ClientConfig} to {@code config/qloudsettings/client.json}.
+ * Loads and atomically saves non-sensitive {@link ClientConfig} to {@code config/qloudsettings/client.json},
+ * and migrates any legacy inline secrets out to {@link SecretStore}.
  */
 public final class ClientConfigStore {
     private final Path configFile;
@@ -29,14 +30,22 @@ public final class ClientConfigStore {
     }
 
     public ClientConfig load() throws IOException {
+        return loadAndMigrateSecrets(null);
+    }
+
+    public ClientConfig loadAndMigrateSecrets(SecretStore secretStore) throws IOException {
         if (!Files.isRegularFile(configFile)) {
             return ClientConfig.defaults();
         }
         Map<String, Object> root = MiniJson.parseObject(Files.readString(configFile, StandardCharsets.UTF_8));
         boolean firstLaunch = Boolean.TRUE.equals(root.get("firstLaunchCompleted"));
-        String activeProfileId = (String) root.get("activeProfileId");
+        String activeProfileId = asString(root.get("activeProfileId"));
         boolean cloudLinked = Boolean.TRUE.equals(root.get("cloudLinked"));
-        String customServerUrl = (String) root.getOrDefault("customServerUrl", "");
+        String deviceTrust = asString(root.get("deviceTrust"));
+        if (deviceTrust == null && cloudLinked) {
+            deviceTrust = "trusted";
+        }
+        String customServerUrl = root.get("customServerUrl") instanceof String s ? s : "";
         boolean modConfigSyncEnabled = Boolean.TRUE.equals(root.get("modConfigSyncEnabled"));
 
         Set<String> enabledMods = new LinkedHashSet<>();
@@ -53,27 +62,51 @@ public final class ClientConfigStore {
             }
         }
 
+        Map<String, String> remoteHeads = new LinkedHashMap<>();
+        if (root.get("remoteHeads") instanceof Map<?, ?> map) {
+            for (Map.Entry<?, ?> e : map.entrySet()) {
+                remoteHeads.put(String.valueOf(e.getKey()), String.valueOf(e.getValue()));
+            }
+        }
+
         long lastSerial = root.get("lastManifestSerial") instanceof Number n ? n.longValue() : 0L;
-        return new ClientConfig(
+        ClientConfig config = new ClientConfig(
                 firstLaunch,
                 activeProfileId,
                 cloudLinked,
+                deviceTrust,
                 customServerUrl,
                 modConfigSyncEnabled,
                 enabledMods,
                 overrides,
                 lastSerial,
-                (String) root.get("cachedManifestJson"),
-                (String) root.get("deviceId"),
-                (String) root.getOrDefault("deviceName", System.getProperty("os.name", "PC")),
-                (String) root.get("linkedAccountUuid"),
-                (String) root.get("linkedAccountName"),
-                (String) root.get("deviceToken"),
-                (String) root.get("refreshToken"),
-                (String) root.get("vaultKeyBase64"),
-                (String) root.get("deviceX25519PrivateBase64"),
-                (String) root.get("deviceX25519PublicBase64")
+                asString(root.get("cachedManifestJson")),
+                asString(root.get("deviceId")),
+                root.get("deviceName") instanceof String dn ? dn : System.getProperty("os.name", "PC"),
+                asString(root.get("linkedAccountUuid")),
+                asString(root.get("linkedAccountName")),
+                remoteHeads
         );
+
+        // One-time migration: strip any legacy inline secrets from config/ into SecretStore.
+        if (secretStore != null && hasLegacySecrets(root)) {
+            DeviceSecrets migrated = new DeviceSecrets(
+                    asString(root.get("vaultKeyBase64")),
+                    asString(root.get("deviceX25519PrivateBase64")),
+                    asString(root.get("deviceX25519PublicBase64")),
+                    asString(root.get("deviceToken")),
+                    asString(root.get("refreshToken"))
+            );
+            if (!migrated.isEmpty()) {
+                DeviceSecrets existing = secretStore.load();
+                if (existing.isEmpty()) {
+                    secretStore.save(migrated);
+                }
+            }
+            save(config);
+        }
+
+        return config;
     }
 
     public void save(ClientConfig config) throws IOException {
@@ -82,6 +115,7 @@ public final class ClientConfigStore {
         root.put("firstLaunchCompleted", config.firstLaunchCompleted());
         root.put("activeProfileId", config.activeProfileId());
         root.put("cloudLinked", config.cloudLinked());
+        root.put("deviceTrust", config.deviceTrust());
         root.put("customServerUrl", config.customServerUrl());
         root.put("modConfigSyncEnabled", config.modConfigSyncEnabled());
         root.put("enabledModIds", List.copyOf(config.enabledModIds()));
@@ -97,12 +131,20 @@ public final class ClientConfigStore {
         root.put("deviceName", config.deviceName());
         root.put("linkedAccountUuid", config.linkedAccountUuid());
         root.put("linkedAccountName", config.linkedAccountName());
-        root.put("deviceToken", config.deviceToken());
-        root.put("refreshToken", config.refreshToken());
-        root.put("vaultKeyBase64", config.vaultKeyBase64());
-        root.put("deviceX25519PrivateBase64", config.deviceX25519PrivateBase64());
-        root.put("deviceX25519PublicBase64", config.deviceX25519PublicBase64());
+        root.put("remoteHeads", config.remoteHeads());
 
         AtomicFileWriter.writeString(configFile, MiniJson.stringify(root));
+    }
+
+    private static boolean hasLegacySecrets(Map<String, Object> root) {
+        return root.containsKey("vaultKeyBase64")
+                || root.containsKey("deviceX25519PrivateBase64")
+                || root.containsKey("deviceX25519PublicBase64")
+                || root.containsKey("deviceToken")
+                || root.containsKey("refreshToken");
+    }
+
+    private static String asString(Object raw) {
+        return raw instanceof String s ? s : null;
     }
 }

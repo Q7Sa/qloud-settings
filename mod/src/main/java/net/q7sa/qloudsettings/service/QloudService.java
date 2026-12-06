@@ -20,10 +20,12 @@ import net.q7sa.qloudsettings.core.registry.SettingScope;
 import net.q7sa.qloudsettings.core.storage.AtomicFileWriter;
 import net.q7sa.qloudsettings.core.storage.ClientConfig;
 import net.q7sa.qloudsettings.core.storage.ClientConfigStore;
+import net.q7sa.qloudsettings.core.storage.DeviceSecrets;
 import net.q7sa.qloudsettings.core.storage.LocalBackupStore;
 import net.q7sa.qloudsettings.core.storage.LocalProfile;
 import net.q7sa.qloudsettings.core.storage.LocalProfileStore;
 import net.q7sa.qloudsettings.core.storage.PathSafety;
+import net.q7sa.qloudsettings.core.storage.SecretStore;
 import net.q7sa.qloudsettings.core.sync.MojangSessionClient;
 import net.q7sa.qloudsettings.core.sync.OfflineSyncQueue;
 import net.q7sa.qloudsettings.core.sync.QloudApiClient;
@@ -58,12 +60,14 @@ public final class QloudService {
     private final KeyRegistry keyRegistry;
     private final KnownModsRegistry knownModsRegistry;
     private final ClientConfigStore configStore;
+    private final SecretStore secretStore;
     private final LocalProfileStore profileStore;
     private final LocalBackupStore backupStore;
     private final OfflineSyncQueue syncQueue;
     private final SyncEngine syncEngine;
 
     private ClientConfig config;
+    private DeviceSecrets secrets;
     private QloudApiClient.SseHandle sseHandle;
     private volatile String latestRemoteNotice;
 
@@ -72,11 +76,13 @@ public final class QloudService {
         this.keyRegistry = keyRegistry;
         this.knownModsRegistry = knownModsRegistry;
         this.configStore = ClientConfigStore.forGameDir(gameDir);
+        this.secretStore = SecretStore.forGameDir(gameDir);
         this.profileStore = LocalProfileStore.forGameDir(gameDir);
         this.backupStore = LocalBackupStore.forGameDir(gameDir);
         this.syncQueue = OfflineSyncQueue.forGameDir(gameDir);
         this.syncEngine = new SyncEngine(syncQueue);
-        this.config = configStore.load();
+        this.config = configStore.loadAndMigrateSecrets(secretStore);
+        this.secrets = secretStore.load();
     }
 
     public Path gameDir() {
@@ -95,13 +101,22 @@ public final class QloudService {
         return config;
     }
 
+    public synchronized DeviceSecrets secrets() {
+        return secrets;
+    }
+
     public synchronized void updateConfig(ClientConfig next) throws IOException {
         this.config = next;
         configStore.save(next);
     }
 
+    public synchronized void updateSecrets(DeviceSecrets next) throws IOException {
+        this.secrets = next;
+        secretStore.save(next);
+    }
+
     public void startSseIfLinked(Runnable onRemoteUpdate) {
-        if (!config.cloudLinked() || config.deviceToken() == null || sseHandle != null) {
+        if (!config.isTrusted() || secrets.deviceToken() == null || sseHandle != null) {
             return;
         }
         String apiUrl = SyncEngine.resolveApiUrl(config);
@@ -110,7 +125,7 @@ public final class QloudService {
         }
         QloudApiClient api = new QloudApiClient(QloudApiClient.createDefaultHttpClient(), apiUrl);
         sseHandle = api.subscribeEvents(
-                config.deviceToken(),
+                secrets.deviceToken(),
                 data -> {
                     latestRemoteNotice = data;
                     if (onRemoteUpdate != null) {
@@ -204,11 +219,11 @@ public final class QloudService {
         );
         updateConfig(config.withActiveProfileId(saved.id()));
 
-        if (config.cloudLinked()) {
+        if (config.isTrusted()) {
             String baseSnap = saved.history().size() >= 2
                     ? saved.history().get(saved.history().size() - 2).snapshotId()
                     : null;
-            syncEngine.scheduleProfilePush(config, saved, baseSnap, null, err ->
+            syncEngine.scheduleProfilePush(config, secrets, saved, baseSnap, null, err ->
                     LOGGER.warn("Offline queued sync for {}: {}", saved.name(), err));
         }
         return saved;
@@ -373,23 +388,26 @@ public final class QloudService {
                         pubB64
                 );
 
-                byte[] vaultKey = config.vaultKeyBase64() != null
-                        ? Base64.getDecoder().decode(config.vaultKeyBase64())
+                byte[] vaultKey = secrets.hasVaultKey()
+                        ? Base64.getDecoder().decode(secrets.vaultKeyBase64())
                         : VaultCrypto.generateVaultKey();
                 String vaultB64 = Base64.getEncoder().encodeToString(vaultKey);
                 String recoveryKey = VaultCrypto.encodeRecoveryKey(vaultKey);
 
+                updateSecrets(new DeviceSecrets(
+                        vaultB64,
+                        privB64,
+                        pubB64,
+                        tokens.deviceToken(),
+                        tokens.refreshToken()
+                ));
                 updateConfig(config.withCloudAccount(
                         true,
+                        "trusted",
                         tokens.deviceId(),
                         config.deviceName(),
                         tokens.uuid(),
-                        tokens.username(),
-                        tokens.deviceToken(),
-                        tokens.refreshToken(),
-                        vaultB64,
-                        privB64,
-                        pubB64
+                        tokens.username()
                 ));
                 return recoveryKey;
             } catch (Exception e) {
@@ -401,7 +419,7 @@ public final class QloudService {
     public CompletableFuture<Void> approveBrowserCodeAsync(String code) {
         return CompletableFuture.runAsync(() -> {
             try {
-                if (!config.cloudLinked() || config.vaultKeyBase64() == null) {
+                if (!config.isTrusted() || !secrets.hasVaultKey()) {
                     throw new IllegalStateException("Link your Minecraft account first.");
                 }
                 String cleanCode = code.trim().toUpperCase();
@@ -410,12 +428,12 @@ public final class QloudService {
                     throw new IllegalStateException("Official manifest signing keys are not configured; set a Custom Server URL.");
                 }
                 QloudApiClient api = new QloudApiClient(QloudApiClient.createDefaultHttpClient(), apiUrl);
-                Map<String, Object> pending = api.getPendingLink(config.deviceToken(), cleanCode);
+                Map<String, Object> pending = api.getPendingLink(secrets.deviceToken(), cleanCode);
                 String targetPubB64 = (String) pending.get("x25519PubB64");
                 if (targetPubB64 == null || targetPubB64.isBlank()) {
                     throw new IllegalStateException("Pending link is missing device X25519 public key.");
                 }
-                byte[] vaultKey = Base64.getDecoder().decode(config.vaultKeyBase64());
+                byte[] vaultKey = Base64.getDecoder().decode(secrets.vaultKeyBase64());
                 VaultCrypto.WrappedVaultKey wrapped = VaultCrypto.wrapVaultKey(
                         vaultKey, Base64.getDecoder().decode(targetPubB64)
                 );
@@ -423,7 +441,7 @@ public final class QloudService {
                 wrappedObj.put("ephemeralPubB64", wrapped.ephemeralPubB64());
                 wrappedObj.put("nonceB64", wrapped.nonceB64());
                 wrappedObj.put("ciphertextB64", wrapped.ciphertextB64());
-                api.approveLinkCode(config.deviceToken(), cleanCode, wrappedObj);
+                api.approveLinkCode(secrets.deviceToken(), cleanCode, wrappedObj);
             } catch (Exception e) {
                 throw new RuntimeException(e.getMessage(), e);
             }

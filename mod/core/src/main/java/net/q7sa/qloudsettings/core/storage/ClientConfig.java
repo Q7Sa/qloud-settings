@@ -2,17 +2,20 @@ package net.q7sa.qloudsettings.core.storage;
 
 import net.q7sa.qloudsettings.core.registry.SettingScope;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 
 /**
- * Local client configuration for Qloud Settings.
+ * Non-sensitive local client configuration stored under {@code config/qloudsettings/client.json}.
+ * Secrets (vault key, device X25519 private key, tokens) live in {@link SecretStore}.
  * Networking remains completely inactive unless {@link #cloudLinked()} is true.
  */
 public record ClientConfig(
         boolean firstLaunchCompleted,
         String activeProfileId,
         boolean cloudLinked,
+        String deviceTrust,
         String customServerUrl,
         boolean modConfigSyncEnabled,
         Set<String> enabledModIds,
@@ -23,15 +26,12 @@ public record ClientConfig(
         String deviceName,
         String linkedAccountUuid,
         String linkedAccountName,
-        String deviceToken,
-        String refreshToken,
-        String vaultKeyBase64,
-        String deviceX25519PrivateBase64,
-        String deviceX25519PublicBase64
+        Map<String, String> remoteHeads
 ) {
     public ClientConfig {
         enabledModIds = enabledModIds == null ? Set.of() : Set.copyOf(enabledModIds);
         scopeOverrides = scopeOverrides == null ? Map.of() : Map.copyOf(scopeOverrides);
+        remoteHeads = remoteHeads == null ? Map.of() : Map.copyOf(remoteHeads);
     }
 
     public static ClientConfig defaults() {
@@ -39,6 +39,7 @@ public record ClientConfig(
                 false,
                 null,
                 false,
+                null,
                 "",
                 false,
                 Set.of(),
@@ -49,85 +50,101 @@ public record ClientConfig(
                 System.getProperty("os.name", "PC"),
                 null,
                 null,
-                null,
-                null,
-                null,
-                null,
-                null
+                Map.of()
         );
+    }
+
+    public boolean isTrusted() {
+        return cloudLinked && "trusted".equals(deviceTrust);
+    }
+
+    public boolean isPendingApproval() {
+        return cloudLinked && "pending".equals(deviceTrust);
     }
 
     public ClientConfig withFirstLaunchCompleted(boolean completed) {
         return new ClientConfig(
-                completed, activeProfileId, cloudLinked, customServerUrl, modConfigSyncEnabled,
+                completed, activeProfileId, cloudLinked, deviceTrust, customServerUrl, modConfigSyncEnabled,
                 enabledModIds, scopeOverrides, lastManifestSerial, cachedManifestJson,
-                deviceId, deviceName, linkedAccountUuid, linkedAccountName, deviceToken, refreshToken,
-                vaultKeyBase64, deviceX25519PrivateBase64, deviceX25519PublicBase64
+                deviceId, deviceName, linkedAccountUuid, linkedAccountName, remoteHeads
         );
     }
 
     public ClientConfig withActiveProfileId(String newActiveProfileId) {
         return new ClientConfig(
-                firstLaunchCompleted, newActiveProfileId, cloudLinked, customServerUrl, modConfigSyncEnabled,
+                firstLaunchCompleted, newActiveProfileId, cloudLinked, deviceTrust, customServerUrl, modConfigSyncEnabled,
                 enabledModIds, scopeOverrides, lastManifestSerial, cachedManifestJson,
-                deviceId, deviceName, linkedAccountUuid, linkedAccountName, deviceToken, refreshToken,
-                vaultKeyBase64, deviceX25519PrivateBase64, deviceX25519PublicBase64
+                deviceId, deviceName, linkedAccountUuid, linkedAccountName, remoteHeads
         );
     }
 
     public ClientConfig withModConfigSyncEnabled(boolean enabled) {
         return new ClientConfig(
-                firstLaunchCompleted, activeProfileId, cloudLinked, customServerUrl, enabled,
+                firstLaunchCompleted, activeProfileId, cloudLinked, deviceTrust, customServerUrl, enabled,
                 enabledModIds, scopeOverrides, lastManifestSerial, cachedManifestJson,
-                deviceId, deviceName, linkedAccountUuid, linkedAccountName, deviceToken, refreshToken,
-                vaultKeyBase64, deviceX25519PrivateBase64, deviceX25519PublicBase64
+                deviceId, deviceName, linkedAccountUuid, linkedAccountName, remoteHeads
         );
     }
 
     public ClientConfig withEnabledModIds(Set<String> newEnabledModIds) {
         return new ClientConfig(
-                firstLaunchCompleted, activeProfileId, cloudLinked, customServerUrl, modConfigSyncEnabled,
+                firstLaunchCompleted, activeProfileId, cloudLinked, deviceTrust, customServerUrl, modConfigSyncEnabled,
                 newEnabledModIds, scopeOverrides, lastManifestSerial, cachedManifestJson,
-                deviceId, deviceName, linkedAccountUuid, linkedAccountName, deviceToken, refreshToken,
-                vaultKeyBase64, deviceX25519PrivateBase64, deviceX25519PublicBase64
+                deviceId, deviceName, linkedAccountUuid, linkedAccountName, remoteHeads
         );
     }
 
     public ClientConfig withCustomServerUrl(String newCustomServerUrl) {
         return new ClientConfig(
-                firstLaunchCompleted, activeProfileId, cloudLinked, newCustomServerUrl == null ? "" : newCustomServerUrl.trim(),
+                firstLaunchCompleted, activeProfileId, cloudLinked, deviceTrust,
+                newCustomServerUrl == null ? "" : newCustomServerUrl.trim(),
                 modConfigSyncEnabled, enabledModIds, scopeOverrides, lastManifestSerial, cachedManifestJson,
-                deviceId, deviceName, linkedAccountUuid, linkedAccountName, deviceToken, refreshToken,
-                vaultKeyBase64, deviceX25519PrivateBase64, deviceX25519PublicBase64
+                deviceId, deviceName, linkedAccountUuid, linkedAccountName, remoteHeads
         );
     }
 
     public ClientConfig withCachedManifest(long serial, String rawJson) {
         return new ClientConfig(
-                firstLaunchCompleted, activeProfileId, cloudLinked, customServerUrl, modConfigSyncEnabled,
+                firstLaunchCompleted, activeProfileId, cloudLinked, deviceTrust, customServerUrl, modConfigSyncEnabled,
                 enabledModIds, scopeOverrides, serial, rawJson,
-                deviceId, deviceName, linkedAccountUuid, linkedAccountName, deviceToken, refreshToken,
-                vaultKeyBase64, deviceX25519PrivateBase64, deviceX25519PublicBase64
+                deviceId, deviceName, linkedAccountUuid, linkedAccountName, remoteHeads
         );
     }
 
     public ClientConfig withCloudAccount(
             boolean linked,
+            String newDeviceTrust,
             String newDeviceId,
             String newDeviceName,
             String uuid,
-            String username,
-            String token,
-            String refresh,
-            String vaultKey,
-            String privKey,
-            String pubKey
+            String username
     ) {
         return new ClientConfig(
-                firstLaunchCompleted, activeProfileId, linked, customServerUrl, modConfigSyncEnabled,
+                firstLaunchCompleted, activeProfileId, linked, newDeviceTrust, customServerUrl, modConfigSyncEnabled,
                 enabledModIds, scopeOverrides, lastManifestSerial, cachedManifestJson,
-                newDeviceId, newDeviceName, uuid, username, token, refresh,
-                vaultKey, privKey, pubKey
+                newDeviceId, newDeviceName, uuid, username, remoteHeads
+        );
+    }
+
+    public ClientConfig withDeviceTrust(String newDeviceTrust) {
+        return new ClientConfig(
+                firstLaunchCompleted, activeProfileId, cloudLinked, newDeviceTrust, customServerUrl, modConfigSyncEnabled,
+                enabledModIds, scopeOverrides, lastManifestSerial, cachedManifestJson,
+                deviceId, deviceName, linkedAccountUuid, linkedAccountName, remoteHeads
+        );
+    }
+
+    public ClientConfig withRemoteHead(String profileId, String headSnapshotId) {
+        Map<String, String> next = new LinkedHashMap<>(remoteHeads);
+        if (headSnapshotId == null) {
+            next.remove(profileId);
+        } else {
+            next.put(profileId, headSnapshotId);
+        }
+        return new ClientConfig(
+                firstLaunchCompleted, activeProfileId, cloudLinked, deviceTrust, customServerUrl, modConfigSyncEnabled,
+                enabledModIds, scopeOverrides, lastManifestSerial, cachedManifestJson,
+                deviceId, deviceName, linkedAccountUuid, linkedAccountName, next
         );
     }
 }
