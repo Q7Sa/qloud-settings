@@ -1,10 +1,9 @@
 <script lang="ts">
   import { browser } from '$app/environment';
-  import { getShare, normalizeApiUrl, type PublicShare } from '$lib/api';
+  import { getShare, type PublicShare } from '$lib/api';
   import { DEFAULT_API_URL } from '$lib/vault';
 
   let shareId = $state('');
-  let apiUrl = $state(DEFAULT_API_URL);
   let loading = $state(false);
   let errorMsg = $state<string | null>(null);
   let loadedShare = $state<PublicShare | null>(null);
@@ -24,13 +23,13 @@
     }
   };
 
-  async function fetchShareById(targetId: string, targetApi: string) {
+  async function fetchShareById(targetId: string) {
     const cleanId = targetId.trim();
     if (!cleanId) return;
     loading = true;
     errorMsg = null;
     try {
-      loadedShare = await getShare(targetApi, cleanId);
+      loadedShare = await getShare(DEFAULT_API_URL, cleanId);
     } catch (e) {
       loadedShare = null;
       errorMsg = `Could not load share "${cleanId}": ${(e as Error).message}`;
@@ -43,11 +42,9 @@
     if (!browser) return;
     const params = new URLSearchParams(window.location.search);
     const idParam = params.get('id')?.trim() ?? '';
-    const apiParam = normalizeApiUrl(params.get('api') ?? '') || DEFAULT_API_URL;
-    apiUrl = apiParam;
     if (idParam) {
       shareId = idParam;
-      void fetchShareById(idParam, apiParam);
+      void fetchShareById(idParam);
     }
   });
 
@@ -86,11 +83,10 @@
     style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px;"
     onsubmit={(e) => {
       e.preventDefault();
-      void fetchShareById(shareId, apiUrl);
+      void fetchShareById(shareId);
     }}
   >
-    <input class="input" style="max-width: 240px;" placeholder="Share ID (e.g. AbC123...)" bind:value={shareId} />
-    <input class="input" style="max-width: 280px;" placeholder="https://qloud-api.q7sa.net" bind:value={apiUrl} />
+    <input class="input" style="max-width: 280px;" placeholder="Share ID (e.g. AbC123...)" bind:value={shareId} />
     <button class="btn btn-primary" type="submit" disabled={loading}>
       {loading ? 'Loading...' : 'Load Share'}
     </button>

@@ -22,3 +22,6 @@ curl http://127.0.0.1:3000/readyz
 2. Go to the **Cloud & Support** tab.
 3. Paste your server's HTTPS URL (e.g. `https://sync.yourdomain.com`) into the URL box and click **Save Custom URL**.
 4. Click **Link Minecraft Account** to authenticate via Mojang `hasJoined` and generate your local E2E vault key.
+
+## 3. Host the Web Dashboard
+Because the public `qloud.q7sa.net` Content-Security-Policy (`connect-src`) restricts browser connections to `qloud-api.q7sa.net`, self-hosters must build and serve their own copy of `web/` configured for their own API domain.

@@ -6,6 +6,15 @@ export interface EncryptedPayload {
   ciphertextB64: string;
 }
 
+export type VaultKeyInput = Uint8Array | CryptoKey;
+
+export async function importVaultKey(rawKey: Uint8Array): Promise<CryptoKey> {
+  if (rawKey.length !== 32) {
+    throw new Error('Expected 32-byte vault key');
+  }
+  return getSubtle().importKey('raw', toArrayBuffer(rawKey), 'HKDF', false, ['deriveKey']);
+}
+
 export interface WrappedVaultKey {
   ephemeralPubB64: string;
   nonceB64: string;
@@ -118,25 +127,49 @@ export async function unwrapVaultKey(wrapped: WrappedVaultKey, recipientPriv: Cr
   return aesGcmDecrypt(wrapKey, wrapped.nonceB64, wrapped.ciphertextB64, ephemeralRaw);
 }
 
+async function deriveItemAesKey(
+  vaultKey: VaultKeyInput,
+  context: string,
+  usages: KeyUsage[]
+): Promise<CryptoKey> {
+  const subtle = getSubtle();
+  const baseKey =
+    vaultKey instanceof Uint8Array
+      ? await subtle.importKey('raw', toArrayBuffer(vaultKey), 'HKDF', false, ['deriveKey'])
+      : vaultKey;
+  return subtle.deriveKey(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: new ArrayBuffer(32),
+      info: toArrayBuffer(encoder.encode(`qloud:item:${context}`))
+    },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    usages
+  );
+}
+
 export async function encryptItem(
-  vaultKey: Uint8Array,
+  vaultKey: VaultKeyInput,
   context: string,
   aad: string,
   plaintext: Uint8Array
 ): Promise<EncryptedPayload> {
   const compressed = await deflateRaw(plaintext);
-  const itemKey = await hkdfSha256(vaultKey, `qloud:item:${context}`, 32);
-  return aesGcmEncrypt(itemKey, compressed, encoder.encode(aad));
+  const itemKey = await deriveItemAesKey(vaultKey, context, ['encrypt']);
+  return aesGcmEncryptWithKey(itemKey, compressed, encoder.encode(aad));
 }
 
 export async function decryptItem(
-  vaultKey: Uint8Array,
+  vaultKey: VaultKeyInput,
   context: string,
   aad: string,
   payload: EncryptedPayload
 ): Promise<Uint8Array> {
-  const itemKey = await hkdfSha256(vaultKey, `qloud:item:${context}`, 32);
-  const compressed = await aesGcmDecrypt(itemKey, payload.nonceB64, payload.ciphertextB64, encoder.encode(aad));
+  const itemKey = await deriveItemAesKey(vaultKey, context, ['decrypt']);
+  const compressed = await aesGcmDecryptWithKey(itemKey, payload.nonceB64, payload.ciphertextB64, encoder.encode(aad));
   return inflateRaw(compressed);
 }
 
@@ -203,12 +236,10 @@ export async function decodeRecoveryKey(formatted: string): Promise<Uint8Array> 
   return key;
 }
 
-async function aesGcmEncrypt(keyBytes: Uint8Array, plaintext: Uint8Array, aad: Uint8Array): Promise<EncryptedPayload> {
-  const subtle = getSubtle();
+async function aesGcmEncryptWithKey(key: CryptoKey, plaintext: Uint8Array, aad: Uint8Array): Promise<EncryptedPayload> {
   const nonce = randomBytes(12);
-  const key = await subtle.importKey('raw', toArrayBuffer(keyBytes), { name: 'AES-GCM' }, false, ['encrypt']);
   const ct = new Uint8Array(
-    await subtle.encrypt(
+    await getSubtle().encrypt(
       { name: 'AES-GCM', iv: toArrayBuffer(nonce), additionalData: toArrayBuffer(aad) },
       key,
       toArrayBuffer(plaintext)
@@ -217,22 +248,35 @@ async function aesGcmEncrypt(keyBytes: Uint8Array, plaintext: Uint8Array, aad: U
   return { nonceB64: toBase64(nonce), ciphertextB64: toBase64(ct) };
 }
 
+async function aesGcmEncrypt(keyBytes: Uint8Array, plaintext: Uint8Array, aad: Uint8Array): Promise<EncryptedPayload> {
+  const key = await getSubtle().importKey('raw', toArrayBuffer(keyBytes), { name: 'AES-GCM' }, false, ['encrypt']);
+  return aesGcmEncryptWithKey(key, plaintext, aad);
+}
+
+async function aesGcmDecryptWithKey(
+  key: CryptoKey,
+  nonceB64: string,
+  ciphertextB64: string,
+  aad: Uint8Array
+): Promise<Uint8Array> {
+  const nonce = fromBase64(nonceB64);
+  const ct = fromBase64(ciphertextB64);
+  const plain = await getSubtle().decrypt(
+    { name: 'AES-GCM', iv: toArrayBuffer(nonce), additionalData: toArrayBuffer(aad) },
+    key,
+    toArrayBuffer(ct)
+  );
+  return new Uint8Array(plain);
+}
+
 async function aesGcmDecrypt(
   keyBytes: Uint8Array,
   nonceB64: string,
   ciphertextB64: string,
   aad: Uint8Array
 ): Promise<Uint8Array> {
-  const subtle = getSubtle();
-  const nonce = fromBase64(nonceB64);
-  const ct = fromBase64(ciphertextB64);
-  const key = await subtle.importKey('raw', toArrayBuffer(keyBytes), { name: 'AES-GCM' }, false, ['decrypt']);
-  const plain = await subtle.decrypt(
-    { name: 'AES-GCM', iv: toArrayBuffer(nonce), additionalData: toArrayBuffer(aad) },
-    key,
-    toArrayBuffer(ct)
-  );
-  return new Uint8Array(plain);
+  const key = await getSubtle().importKey('raw', toArrayBuffer(keyBytes), { name: 'AES-GCM' }, false, ['decrypt']);
+  return aesGcmDecryptWithKey(key, nonceB64, ciphertextB64, aad);
 }
 
 async function deflateRaw(input: Uint8Array): Promise<Uint8Array> {

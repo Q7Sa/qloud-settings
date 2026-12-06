@@ -15,10 +15,12 @@
     generateEncryptedBackupBundle,
     keyRegistry,
     knownModsRegistry,
+    lockBrowserVault,
     persistLiveSession,
     pollBrowserLink,
     pushProfileLive,
     renameDeviceLive,
+    restoreVaultKeyFromIndexedDb,
     revokeDeviceLive,
     startBrowserLink,
     syncFromCloud,
@@ -40,11 +42,12 @@
   let newSettingValue = $state('');
   let lastShareLink = $state<string | null>(null);
   let editingDeviceNames = $state<Record<string, string>>({});
+  let approvalRecoveryKeys = $state<Record<string, string>>({});
   let deleteConfirmText = $state('');
   let busyAction = $state(false);
 
   const isLiveLinked = $derived(
-    vault.mode === 'live' && Boolean(vault.deviceToken && vault.refreshToken && vault.vaultKeyB64)
+    vault.mode === 'live' && Boolean(vault.deviceToken && vault.refreshToken && vault.vaultUnlocked)
   );
 
   const activeProfile = $derived(
@@ -130,9 +133,16 @@
     }
   }
 
-  onMount(() => {
-    if (isLiveLinked) {
-      void refreshFromCloud(true);
+  onMount(async () => {
+    if (vault.mode === 'live' && vault.deviceToken && vault.refreshToken) {
+      const hasKey = await restoreVaultKeyFromIndexedDb();
+      if (hasKey) {
+        vault.vaultUnlocked = true;
+        await refreshFromCloud(true);
+      } else {
+        clearLiveSession();
+        vault = createInitialState();
+      }
     }
   });
 
@@ -142,8 +152,8 @@
     const mode = vault.mode;
     const apiUrl = vault.apiUrl;
     const token = vault.deviceToken;
-    const hasVaultKey = Boolean(vault.vaultKeyB64);
-    if (mode !== 'live' || !token || !hasVaultKey) return;
+    const unlocked = vault.vaultUnlocked;
+    if (mode !== 'live' || !token || !unlocked) return;
 
     const ac = new AbortController();
     void (async () => {
@@ -192,21 +202,27 @@
     notify('Switched to Offline Demo Mode (local sample vault, no server calls).');
   }
 
-  function switchToLiveMode() {
+  async function switchToLiveMode() {
     vault = createInitialState();
     lastShareLink = null;
-    if (vault.deviceToken && vault.vaultKeyB64) {
-      void refreshFromCloud(true);
-    } else {
-      notify('Live Mode active. Request a link code to unlock your cloud vault.');
+    if (vault.deviceToken && vault.refreshToken) {
+      const hasKey = await restoreVaultKeyFromIndexedDb();
+      if (hasKey) {
+        vault.vaultUnlocked = true;
+        await refreshFromCloud(true);
+        return;
+      }
+      clearLiveSession();
+      vault = createInitialState();
     }
+    notify('Live Mode active. Request a link code to unlock your cloud vault.');
   }
 
-  function signOutLive() {
-    clearLiveSession();
+  async function signOutLive() {
+    await lockBrowserVault();
     vault = createInitialState();
     lastShareLink = null;
-    notify('Locked & cleared browser vault session.');
+    notify('Locked this browser and cleared IndexedDB CryptoKey & session tokens.');
   }
 
   async function beginLink() {
@@ -232,18 +248,18 @@
     if (!vault.linkId || !vault.linkPollSecret) return;
     try {
       const res = await pollBrowserLink(vault.apiUrl, vault.linkId, vault.linkPollSecret);
-      if (res.approved && res.deviceId && res.deviceToken && res.refreshToken && res.vaultKeyB64) {
+      if (res.approved && res.deviceId && res.deviceToken && res.refreshToken) {
         vault.mode = 'live';
         vault.deviceId = res.deviceId;
         vault.deviceToken = res.deviceToken;
         vault.refreshToken = res.refreshToken;
-        vault.vaultKeyB64 = res.vaultKeyB64;
+        vault.vaultUnlocked = true;
         vault.linkCode = null;
         vault.linkId = null;
         vault.linkPollSecret = null;
         vault.linkExpiresAt = null;
         persistLiveSession(vault);
-        notify('Browser linked & vault unlocked via X25519! Decrypting profiles...');
+        notify('Browser linked & non-extractable vault key stored in IndexedDB! Decrypting...');
         await refreshFromCloud(true);
       } else if (!silentPending) {
         notify('Waiting for approval inside Minecraft...');
@@ -448,9 +464,8 @@
         `${activeProfile.name} (Portable Settings)`,
         applyRotatedTokens
       );
-      const apiParam = encodeURIComponent(normalizeApiUrl(vault.apiUrl));
       const origin = browser ? window.location.origin : '';
-      lastShareLink = `${origin}/share?id=${encodeURIComponent(res.shareId)}&api=${apiParam}`;
+      lastShareLink = `${origin}/share?id=${encodeURIComponent(res.shareId)}`;
       notify(`Created public share ${res.shareId} (portable global vanilla keys only).`);
     } catch (e) {
       notify(`Failed to create public share: ${(e as Error).message}`);
@@ -508,9 +523,15 @@
 
   async function approvePendingDevice(dev: WebDevice) {
     if (vault.mode === 'demo') return;
+    const recKey = (approvalRecoveryKeys[dev.id] ?? '').trim();
+    if (!recKey) {
+      notify('Enter your Recovery Key in the device card first (non-extractable browser keys cannot export raw bytes).');
+      return;
+    }
     busyAction = true;
     try {
-      await approvePendingDeviceLive(vault, dev, applyRotatedTokens);
+      await approvePendingDeviceLive(vault, dev, recKey, applyRotatedTokens);
+      approvalRecoveryKeys = { ...approvalRecoveryKeys, [dev.id]: '' };
       notify(`Approved ${dev.deviceName} with wrapped vault key.`);
       await refreshFromCloud(true);
     } catch (e) {
@@ -547,7 +568,7 @@
       await revokeDeviceLive(vault, id, applyRotatedTokens);
       notify(`Revoked device ${id}.`);
       if (id === vault.deviceId) {
-        signOutLive();
+        await signOutLive();
       } else {
         await refreshFromCloud(true);
       }
@@ -566,7 +587,7 @@
     try {
       await deleteAccountLive(vault, applyRotatedTokens);
       deleteConfirmText = '';
-      clearLiveSession();
+      await lockBrowserVault();
       vault = createInitialState();
       notify('Account, encrypted snapshots, and devices permanently deleted from server.');
     } catch (e) {
@@ -603,7 +624,7 @@
         {vault.syncing ? 'Syncing...' : 'Sync Now'}
       </button>
       <button class="btn" onclick={switchToDemoMode}>Try Offline Demo</button>
-      <button class="btn btn-danger" onclick={signOutLive}>Lock Vault</button>
+      <button class="btn btn-danger" onclick={signOutLive}>Lock this browser</button>
     {:else if vault.mode === 'demo'}
       <button class="btn btn-primary" onclick={switchToLiveMode}>Switch to Live Cloud</button>
     {:else}
@@ -945,10 +966,14 @@
       <div class="card">
         <h2 style="margin: 0 0 10px; font-size: 1.1rem;">Session &amp; Data Portability</h2>
         <p class="muted">
-          Zero-knowledge browser session. Private keys stay in your browser's WebCrypto memory/session storage only.
+          Zero-knowledge browser session. Your vault key is imported as a non-extractable WebCrypto HKDF key in
+          IndexedDB so scripts cannot export raw key bytes.
         </p>
 
         <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 18px;">
+          {#if isLiveLinked}
+            <button class="btn btn-danger" onclick={signOutLive}>Lock this browser</button>
+          {/if}
           <button class="btn" onclick={() => exportData('encrypted')}>Export Encrypted Bundle</button>
           <button class="btn" onclick={() => exportData('decrypted')}>Export Decrypted JSON</button>
           {#if isLiveLinked}
@@ -992,8 +1017,20 @@
                   {/if}
                   <div class="muted">Fingerprint: <code>{dev.fingerprint}</code> · Last seen: {dev.lastSeenAt}</div>
                 </div>
-                <div style="display: flex; gap: 6px;">
+                <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center;">
                   {#if dev.trust === 'pending' && isLiveLinked}
+                    <input
+                      class="input"
+                      style="max-width: 190px;"
+                      placeholder="Recovery key (one-shot wrap)"
+                      value={approvalRecoveryKeys[dev.id] ?? ''}
+                      oninput={(e) => {
+                        approvalRecoveryKeys = {
+                          ...approvalRecoveryKeys,
+                          [dev.id]: (e.currentTarget as HTMLInputElement).value
+                        };
+                      }}
+                    />
                     <button class="btn btn-primary" disabled={busyAction} onclick={() => approvePendingDevice(dev)}>
                       Approve &amp; Wrap Key
                     </button>

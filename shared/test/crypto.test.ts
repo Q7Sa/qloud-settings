@@ -9,6 +9,7 @@ import {
   generateVaultKey,
   generateX25519KeyPair,
   importRawEd25519PublicKey,
+  importVaultKey,
   keyFingerprint,
   ServiceManifestSchema,
   unwrapVaultKey,
@@ -25,6 +26,20 @@ describe('WebCrypto vault and manifest primitives', () => {
     expect(decrypted).toEqual(plaintext);
 
     await expect(decryptItem(vaultKey, 'profile:pvp', 'pvp:snap-2:4850', payload)).rejects.toThrow();
+  });
+
+  it('imports non-extractable HKDF CryptoKey interoperable with raw bytes', async () => {
+    const rawKey = generateVaultKey();
+    const nonExtractable = await importVaultKey(rawKey);
+    expect(nonExtractable.extractable).toBe(false);
+    await expect(globalThis.crypto.subtle.exportKey('raw', nonExtractable)).rejects.toThrow();
+
+    const plaintext = new TextEncoder().encode('fov:0.35\ntoggleSprint:true\n'.repeat(8));
+    const fromCryptoKey = await encryptItem(nonExtractable, 'profile:pvp', 'qloud:v1:pvp:snap_1:root:4850', plaintext);
+    expect(await decryptItem(rawKey, 'profile:pvp', 'qloud:v1:pvp:snap_1:root:4850', fromCryptoKey)).toEqual(plaintext);
+    expect(await decryptItem(nonExtractable, 'profile:pvp', 'qloud:v1:pvp:snap_1:root:4850', fromCryptoKey)).toEqual(
+      plaintext
+    );
   });
 
   it('wraps and unwraps vault keys over X25519', async () => {

@@ -1,5 +1,6 @@
 import { browser } from '$app/environment';
 import {
+  decodeRecoveryKey,
   decryptItem,
   encodeRecoveryKey,
   encryptItem,
@@ -7,6 +8,7 @@ import {
   fromBase64,
   generateVaultKey,
   generateX25519KeyPair,
+  importVaultKey,
   keyFingerprint,
   KeyRegistry,
   newSnapshotId,
@@ -22,6 +24,7 @@ import {
 } from '@qloud/shared';
 import optionsKeysRaw from '../../../registry/options-keys.json';
 import knownModsRaw from '../../../registry/known-mods.json';
+import { clearVaultCryptoKey, loadVaultCryptoKey, saveVaultCryptoKey } from './keyStore';
 import {
   approveDevice,
   createShare,
@@ -97,7 +100,7 @@ export interface VaultState {
   deviceId: string | null;
   deviceToken: string | null;
   refreshToken: string | null;
-  vaultKeyB64: string | null;
+  vaultUnlocked: boolean;
   recoveryKey: string | null;
   linkCode: string | null;
   linkId: string | null;
@@ -118,7 +121,6 @@ interface PersistedSession {
   deviceId: string;
   deviceToken: string;
   refreshToken: string;
-  vaultKeyB64: string;
 }
 
 function defaultGoldenMap(): Record<string, Record<string, string>> {
@@ -230,8 +232,7 @@ function restorePersistedSession(): PersistedSession | null {
       typeof parsed.apiUrl === 'string' &&
       typeof parsed.deviceId === 'string' &&
       typeof parsed.deviceToken === 'string' &&
-      typeof parsed.refreshToken === 'string' &&
-      typeof parsed.vaultKeyB64 === 'string'
+      typeof parsed.refreshToken === 'string'
     ) {
       return parsed as PersistedSession;
     }
@@ -248,7 +249,7 @@ export function persistLiveSession(state: VaultState): void {
     !state.deviceId ||
     !state.deviceToken ||
     !state.refreshToken ||
-    !state.vaultKeyB64
+    !state.vaultUnlocked
   ) {
     return;
   }
@@ -256,8 +257,7 @@ export function persistLiveSession(state: VaultState): void {
     apiUrl: normalizeApiUrl(state.apiUrl) || DEFAULT_API_URL,
     deviceId: state.deviceId,
     deviceToken: state.deviceToken,
-    refreshToken: state.refreshToken,
-    vaultKeyB64: state.vaultKeyB64
+    refreshToken: state.refreshToken
   };
   try {
     window.sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(payload));
@@ -283,7 +283,7 @@ export function createInitialState(): VaultState {
     deviceId: restored?.deviceId ?? null,
     deviceToken: restored?.deviceToken ?? null,
     refreshToken: restored?.refreshToken ?? null,
-    vaultKeyB64: restored?.vaultKeyB64 ?? null,
+    vaultUnlocked: false,
     recoveryKey: null,
     linkCode: null,
     linkId: null,
@@ -309,7 +309,7 @@ export function createDemoState(): VaultState {
     deviceId: 'dev_desktop',
     deviceToken: null,
     refreshToken: null,
-    vaultKeyB64: null,
+    vaultUnlocked: false,
     recoveryKey: 'DEMO-MODE-NO-KEY-NEEDED',
     linkCode: null,
     linkId: null,
@@ -419,6 +419,20 @@ export function createDemoState(): VaultState {
 }
 
 let pendingLinkKp: CryptoKeyPair | null = null;
+let activeVaultKey: CryptoKey | null = null;
+
+export async function restoreVaultKeyFromIndexedDb(): Promise<boolean> {
+  const loaded = await loadVaultCryptoKey();
+  activeVaultKey = loaded;
+  return Boolean(loaded);
+}
+
+export async function lockBrowserVault(): Promise<void> {
+  activeVaultKey = null;
+  pendingLinkKp = null;
+  clearLiveSession();
+  await clearVaultCryptoKey();
+}
 
 function browserLabel(): string {
   if (!browser) return 'Web Browser';
@@ -453,20 +467,25 @@ export async function pollBrowserLink(
   deviceId?: string;
   deviceToken?: string;
   refreshToken?: string;
-  vaultKeyB64?: string;
 }> {
   const data = await pollLink(apiUrl, linkId, pollSecret);
   if (data.status !== 'approved' || !data.wrappedVaultKey || !pendingLinkKp) {
     return { approved: false };
   }
-  const vaultKey = await unwrapVaultKey(data.wrappedVaultKey, pendingLinkKp.privateKey);
-  pendingLinkKp = null;
+  const rawVaultKey = await unwrapVaultKey(data.wrappedVaultKey, pendingLinkKp.privateKey);
+  try {
+    const cryptoKey = await importVaultKey(rawVaultKey);
+    await saveVaultCryptoKey(cryptoKey);
+    activeVaultKey = cryptoKey;
+  } finally {
+    rawVaultKey.fill(0);
+    pendingLinkKp = null;
+  }
   return {
     approved: true,
     deviceId: data.deviceId,
     deviceToken: data.deviceToken,
-    refreshToken: data.refreshToken,
-    vaultKeyB64: toBase64(vaultKey)
+    refreshToken: data.refreshToken
   };
 }
 
@@ -485,7 +504,7 @@ async function decryptSnapshotRemote(
   apiUrl: string,
   tokens: SessionTokens,
   onRotated: (next: SessionTokens) => void,
-  vaultKey: Uint8Array,
+  vaultKey: CryptoKey,
   profileId: string,
   snapshotId: string
 ): Promise<{ snap: WebSnapshot; body: DecryptedSnapshotBody }> {
@@ -573,11 +592,11 @@ function getTokensOrThrow(state: VaultState): SessionTokens {
   return { deviceToken: state.deviceToken, refreshToken: state.refreshToken };
 }
 
-function getVaultKeyOrThrow(state: VaultState): Uint8Array {
-  if (!state.vaultKeyB64) {
+function getVaultKeyOrThrow(state: VaultState): CryptoKey {
+  if (!state.vaultUnlocked || !activeVaultKey) {
     throw new Error('Vault key is unavailable in this session');
   }
-  return fromBase64(state.vaultKeyB64);
+  return activeVaultKey;
 }
 
 async function mapRemoteDevices(devices: RemoteDevice[]): Promise<WebDevice[]> {
@@ -862,17 +881,22 @@ export async function pushProfileLive(
 export async function approvePendingDeviceLive(
   state: VaultState,
   device: WebDevice,
+  recoveryKey: string,
   onRotated: (next: SessionTokens) => void
 ): Promise<void> {
   if (!device.x25519PubB64) {
     throw new Error('Device is missing its X25519 public key');
   }
   const tokens = getTokensOrThrow(state);
-  const vaultKey = getVaultKeyOrThrow(state);
-  const wrapped = await wrapVaultKey(vaultKey, fromBase64(device.x25519PubB64));
-  await withAutoRefresh(state.apiUrl, tokens, onRotated, (tok) =>
-    approveDevice(state.apiUrl, tok, device.id, wrapped)
-  );
+  const rawVaultKey = await decodeRecoveryKey(recoveryKey);
+  try {
+    const wrapped = await wrapVaultKey(rawVaultKey, fromBase64(device.x25519PubB64));
+    await withAutoRefresh(state.apiUrl, tokens, onRotated, (tok) =>
+      approveDevice(state.apiUrl, tok, device.id, wrapped)
+    );
+  } finally {
+    rawVaultKey.fill(0);
+  }
 }
 
 export async function renameDeviceLive(
@@ -946,8 +970,10 @@ export async function deleteAccountLive(
 }
 
 export async function generateEncryptedBackupBundle(vaultState: VaultState): Promise<string> {
-  const key = vaultState.vaultKeyB64 ? fromBase64(vaultState.vaultKeyB64) : generateVaultKey();
-  const rec = await encodeRecoveryKey(key);
+  const usesExisting = vaultState.vaultUnlocked && activeVaultKey !== null;
+  const ephemeralRaw = usesExisting ? null : generateVaultKey();
+  const key = usesExisting ? activeVaultKey! : ephemeralRaw!;
+  const rec = ephemeralRaw ? await encodeRecoveryKey(ephemeralRaw) : null;
   const payloadBytes = new TextEncoder().encode(JSON.stringify(vaultState.profiles));
   const encrypted = await encryptItem(key, 'export', 'qloud:export:v1', payloadBytes);
   // Sanity-check round-trip in browser before returning
@@ -955,8 +981,8 @@ export async function generateEncryptedBackupBundle(vaultState: VaultState): Pro
   return JSON.stringify(
     {
       format: 'qloud-encrypted-export-v1',
-      usesAccountVaultKey: Boolean(vaultState.vaultKeyB64),
-      recoveryKeyHint: vaultState.vaultKeyB64 ? 'existing-vault-key' : rec.slice(0, 9),
+      usesAccountVaultKey: usesExisting,
+      recoveryKeyHint: usesExisting ? 'existing-vault-key' : rec!.slice(0, 9),
       encrypted
     },
     null,
