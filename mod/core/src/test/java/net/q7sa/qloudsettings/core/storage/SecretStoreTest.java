@@ -9,7 +9,13 @@ import java.nio.file.Path;
 import java.nio.file.attribute.AclFileAttributeView;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -107,5 +113,52 @@ class SecretStoreTest {
         assertTrue(Files.exists(unrelated));
         assertFalse(Files.exists(stale1));
         assertFalse(Files.exists(stale2));
+    }
+
+    @Test
+    void sharesUuidIdentityAcrossInstancesMigratesLegacyAndLocksConcurrentRefresh() throws Exception {
+        String uuidA = "01234567-89ab-cdef-0123-456789abcdef";
+        String uuidB = "fedcba98-7654-3210-fedc-ba9876543210";
+
+        SecretStore storeA1 = SecretStore.forAccount(uuidA);
+        SecretStore storeA2 = SecretStore.forAccount("0123456789abcdef0123456789abcdef");
+        SecretStore storeB = SecretStore.forAccount(uuidB);
+        assertEquals(storeA1.secretFile(), storeA2.secretFile());
+        assertNotEquals(storeA1.secretFile(), storeB.secretFile());
+
+        // Migrate legacy path-hash secrets into account-keyed file
+        Path legacyFile = tempDir.resolve("private/secrets-0123456789abcdef.json");
+        Path accountFile = tempDir.resolve("private/secrets-0123456789abcdef0123456789abcdef.json");
+        SecretStore legacyStore = new SecretStore(legacyFile);
+        SecretStore accountStore = new SecretStore(accountFile);
+        legacyStore.save(new DeviceSecrets("vk", "priv", "pub", "tok-0", "ref-0")
+                .withIdentity("dev_1", "Desktop", "0123456789abcdef0123456789abcdef", "Steve", "trusted"));
+
+        assertTrue(accountStore.migrateFromLegacyStore(legacyStore));
+        assertFalse(Files.exists(legacyFile));
+        DeviceSecrets loaded = accountStore.load();
+        assertTrue(loaded.isTrusted());
+        assertEquals("dev_1", loaded.deviceId());
+
+        // Concurrent refresh with stale access token "tok-0": refresher must execute only ONCE!
+        AtomicInteger refreshCalls = new AtomicInteger();
+        var pool = Executors.newFixedThreadPool(4);
+        try {
+            List<Callable<DeviceSecrets>> tasks = new ArrayList<>();
+            for (int i = 0; i < 4; i++) {
+                tasks.add(() -> accountStore.refreshTokensLocked("tok-0", oldRef -> {
+                    int n = refreshCalls.incrementAndGet();
+                    return new SecretStore.TokenPair("tok-" + n, "ref-" + n);
+                }));
+            }
+            List<Future<DeviceSecrets>> futures = pool.invokeAll(tasks);
+            for (Future<DeviceSecrets> f : futures) {
+                assertEquals("tok-1", f.get().deviceToken());
+                assertEquals("ref-1", f.get().refreshToken());
+            }
+            assertEquals(1, refreshCalls.get());
+        } finally {
+            pool.shutdownNow();
+        }
     }
 }

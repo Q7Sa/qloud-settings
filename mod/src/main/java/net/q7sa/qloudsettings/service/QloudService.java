@@ -83,13 +83,42 @@ public final class QloudService {
         this.keyRegistry = keyRegistry;
         this.knownModsRegistry = knownModsRegistry;
         this.configStore = ClientConfigStore.forGameDir(gameDir);
-        this.secretStore = SecretStore.forGameDir(gameDir);
+        McCompat.UserSessionInfo session = McCompat.getUserSession();
+        this.secretStore = SecretStore.forAccount(session != null ? session.uuid() : null);
         this.profileStore = LocalProfileStore.forGameDir(gameDir);
         this.backupStore = LocalBackupStore.forGameDir(gameDir);
         this.syncQueue = OfflineSyncQueue.forGameDir(gameDir);
         this.syncEngine = new SyncEngine(syncQueue);
+
         this.config = configStore.loadAndMigrateSecrets(secretStore);
+        SecretStore legacyPathStore = SecretStore.forGameDir(gameDir);
+        this.secretStore.migrateFromLegacyStore(legacyPathStore);
         this.secrets = secretStore.load();
+
+        // Hydrate fresh/copied/moved instances on this PC from the shared UUID-keyed secrets file.
+        if (this.secrets.isTrusted() && !this.config.isTrusted()) {
+            String devId = this.secrets.deviceId() != null ? this.secrets.deviceId() : this.config.deviceId();
+            String devName = this.secrets.deviceName() != null ? this.secrets.deviceName() : this.config.deviceName();
+            String acctUuid = this.secrets.accountUuid() != null
+                    ? this.secrets.accountUuid()
+                    : (session != null ? session.uuid() : this.config.linkedAccountUuid());
+            String acctName = this.secrets.accountName() != null
+                    ? this.secrets.accountName()
+                    : (session != null ? session.username() : this.config.linkedAccountName());
+            this.config = this.config
+                    .withCloudAccount(true, "trusted", devId, devName, acctUuid, acctName)
+                    .withFirstLaunchCompleted(true);
+            this.configStore.save(this.config);
+        } else if (this.config.isTrusted() && this.secrets.deviceId() == null) {
+            this.secrets = this.secrets.withIdentity(
+                    this.config.deviceId(),
+                    this.config.deviceName(),
+                    this.config.linkedAccountUuid(),
+                    this.config.linkedAccountName(),
+                    "trusted"
+            );
+            this.secretStore.save(this.secrets);
+        }
     }
 
     public Path gameDir() {
@@ -446,7 +475,8 @@ public final class QloudService {
                 if (tokens.accountIsNew() && "trusted".equals(tokens.trust())) {
                     String vaultB64 = Base64.getEncoder().encodeToString(tempVaultKey);
                     String recoveryKey = VaultCrypto.encodeRecoveryKey(tempVaultKey);
-                    updateSecrets(new DeviceSecrets(vaultB64, privB64, pubB64, tokens.deviceToken(), tokens.refreshToken()));
+                    updateSecrets(new DeviceSecrets(vaultB64, privB64, pubB64, tokens.deviceToken(), tokens.refreshToken())
+                            .withIdentity(tokens.deviceId(), config.deviceName(), tokens.uuid(), tokens.username(), "trusted"));
                     updateConfig(config.withCloudAccount(
                             true, "trusted", tokens.deviceId(), config.deviceName(), tokens.uuid(), tokens.username()
                     ));
@@ -454,7 +484,8 @@ public final class QloudService {
                 }
 
                 // Existing account -> pending approval (discard temporary vault key)
-                updateSecrets(new DeviceSecrets(null, privB64, pubB64, tokens.deviceToken(), tokens.refreshToken()));
+                updateSecrets(new DeviceSecrets(null, privB64, pubB64, tokens.deviceToken(), tokens.refreshToken())
+                        .withIdentity(tokens.deviceId(), config.deviceName(), tokens.uuid(), tokens.username(), "pending"));
                 updateConfig(config.withCloudAccount(
                         true, "pending", tokens.deviceId(), config.deviceName(), tokens.uuid(), tokens.username()
                 ));
@@ -486,7 +517,13 @@ public final class QloudService {
                                 Base64.getDecoder().decode(secrets.deviceX25519PrivateBase64())
                         );
                         byte[] vaultKey = VaultCrypto.unwrapVaultKey(self.wrappedVaultKey(), priv);
-                        updateSecrets(secrets.withVaultKey(Base64.getEncoder().encodeToString(vaultKey)));
+                        DeviceSecrets fresh = secretStore.load();
+                        updateSecrets(fresh
+                                .withVaultKey(Base64.getEncoder().encodeToString(vaultKey))
+                                .withIdentity(config.deviceId(), config.deviceName(), config.linkedAccountUuid(), config.linkedAccountName(), "trusted"));
+                    } else {
+                        DeviceSecrets fresh = secretStore.load();
+                        updateSecrets(fresh.withIdentity(config.deviceId(), config.deviceName(), config.linkedAccountUuid(), config.linkedAccountName(), "trusted"));
                     }
                     updateConfig(config.withDeviceTrust("trusted"));
                     return true;
@@ -512,7 +549,9 @@ public final class QloudService {
                         api, secrets, secretStore, (client, token) -> client.recoverWithVerifier(token, verifierB64)
                 );
                 reloadState();
-                updateSecrets(secrets.withVaultKey(Base64.getEncoder().encodeToString(vaultKey)));
+                updateSecrets(secretStore.load()
+                        .withVaultKey(Base64.getEncoder().encodeToString(vaultKey))
+                        .withIdentity(config.deviceId(), config.deviceName(), config.linkedAccountUuid(), config.linkedAccountName(), "trusted"));
                 updateConfig(config.withDeviceTrust("trusted"));
             } catch (Exception e) {
                 throw new RuntimeException(e.getMessage(), e);

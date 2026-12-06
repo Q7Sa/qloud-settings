@@ -394,16 +394,19 @@ public final class SyncEngine {
             SecretStore secretStore,
             ApiCall<T> call
     ) throws IOException, InterruptedException {
-        DeviceSecrets current = initialSecrets;
+        DeviceSecrets latest = secretStore.load();
+        DeviceSecrets current = latest.hasTokens() ? latest : initialSecrets;
+        String usedToken = current.deviceToken();
         try {
-            return call.execute(api, current.deviceToken());
+            return call.execute(api, usedToken);
         } catch (QloudApiClient.ApiException e) {
             if (e.statusCode() != 401 || current.refreshToken() == null || current.refreshToken().isBlank()) {
                 throw e;
             }
-            QloudApiClient.RefreshTokens rotated = api.refreshTokens(current.refreshToken());
-            DeviceSecrets updated = current.withTokens(rotated.deviceToken(), rotated.refreshToken());
-            secretStore.save(updated);
+            DeviceSecrets updated = secretStore.refreshTokensLocked(usedToken, refreshTok -> {
+                QloudApiClient.RefreshTokens rotated = api.refreshTokens(refreshTok);
+                return new SecretStore.TokenPair(rotated.deviceToken(), rotated.refreshToken());
+            });
             return call.execute(api, updated.deviceToken());
         }
     }
