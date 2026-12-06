@@ -154,6 +154,19 @@ export async function contentHash(vaultKey: Uint8Array, plaintext: Uint8Array): 
   return Array.from(sig, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+/**
+ * Recovery verifier (contract §4): proves knowledge of the vault key to the server without revealing it.
+ * Java twin: VaultCrypto.recoveryVerifier (HKDF info "qloud:recovery-verifier:v1", 32 bytes).
+ */
+export async function recoveryVerifier(vaultKey: Uint8Array): Promise<string> {
+  return toBase64(await hkdfSha256(vaultKey, 'qloud:recovery-verifier:v1', 32));
+}
+
+/** Client-generated snapshot id (contract §3): "snap_" + 32 random lowercase hex chars. */
+export function newSnapshotId(): string {
+  return 'snap_' + Array.from(randomBytes(16), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 export async function keyFingerprint(rawPublicKey: Uint8Array): Promise<string> {
   const digest = new Uint8Array(await getSubtle().digest('SHA-256', toArrayBuffer(rawPublicKey)));
   const parts: string[] = [];

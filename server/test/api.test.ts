@@ -1,5 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { contentHash, encryptItem, exportRawPublicKey, generateVaultKey, generateX25519KeyPair, unwrapVaultKey, wrapVaultKey } from '@qloud/shared';
+import {
+  decryptItem,
+  encryptItem,
+  exportRawPublicKey,
+  fromBase64,
+  generateVaultKey,
+  generateX25519KeyPair,
+  newSnapshotId,
+  recoveryVerifier,
+  snapshotAad,
+  unwrapVaultKey,
+  wrapVaultKey
+} from '@qloud/shared';
+import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { MemoryStorage } from '../src/storage/memory.js';
@@ -18,185 +31,393 @@ async function createTestApp(overrides: Partial<ReturnType<typeof loadConfig>> =
   return { app, storage, config };
 }
 
-describe('Qloud Settings API integration', () => {
-  it('handles Mojang auth, E2E snapshot upload, ETag 304, conflict 409, and 50-snapshot pruning', async () => {
-    const { app } = await createTestApp({ maxSnapshotsPerProfile: 50 });
+const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
 
-    const chalRes = await app.inject({ method: 'POST', url: '/v1/auth/challenge', payload: {} });
-    expect(chalRes.statusCode).toBe(200);
-    const { nonce } = chalRes.json<{ nonce: string }>();
+async function newDeviceKeys() {
+  const kp = await generateX25519KeyPair();
+  const raw = await exportRawPublicKey(kp.publicKey);
+  return { kp, raw, b64: Buffer.from(raw).toString('base64') };
+}
 
-    const kp = await generateX25519KeyPair();
-    const pubB64 = Buffer.from(await exportRawPublicKey(kp.publicKey)).toString('base64');
+async function verifyDevice(app: FastifyInstance, deviceName: string, pubB64: string, recoveryVerifierB64?: string) {
+  const { nonce } = (await app.inject({ method: 'POST', url: '/v1/auth/challenge', payload: {} })).json<{ nonce: string }>();
+  return app.inject({
+    method: 'POST',
+    url: '/v1/auth/verify',
+    payload: { uuid: testUuid, username: 'Q7Sa', nonce, deviceName, x25519PubB64: pubB64, recoveryVerifierB64 }
+  });
+}
 
-    const verRes = await app.inject({
-      method: 'POST',
-      url: '/v1/auth/verify',
-      payload: { uuid: testUuid, username: 'Q7Sa', nonce, deviceName: 'Main PC', x25519PubB64: pubB64 }
-    });
-    expect(verRes.statusCode).toBe(200);
-    const { deviceToken, refreshToken } = verRes.json<{ deviceToken: string; refreshToken: string }>();
+type VerifyResult = { deviceId: string; deviceToken: string; refreshToken: string; trust: string; accountIsNew: boolean };
 
-    const refRes = await app.inject({ method: 'POST', url: '/v1/auth/refresh', payload: { refreshToken } });
-    expect(refRes.statusCode).toBe(200);
+async function firstDevice(app: FastifyInstance) {
+  const keys = await newDeviceKeys();
+  const vaultKey = generateVaultKey();
+  const res = await verifyDevice(app, 'Main PC', keys.b64, await recoveryVerifier(vaultKey));
+  expect(res.statusCode).toBe(200);
+  return { ...res.json<VerifyResult>(), vaultKey, keys };
+}
 
-    const vaultKey = generateVaultKey();
-    let headId: string | null = null;
-    for (let i = 0; i < 52; i++) {
-      const plain = new TextEncoder().encode(`fov:0.${i}\n`);
-      const enc = await encryptItem(vaultKey, 'profile:pvp', `pvp:${i}`, plain);
-      const hash = await contentHash(vaultKey, plain);
-      const putRes = await app.inject({
-        method: 'PUT',
-        url: '/v1/profiles/pvp/snapshots',
-        headers: { authorization: `Bearer ${deviceToken}` },
-        payload: {
-          baseSnapshotId: headId,
-          kind: i % 20 === 0 ? 'full' : 'delta',
-          nonceB64: enc.nonceB64,
-          ciphertextB64: enc.ciphertextB64,
-          aad: `pvp:${i}`,
-          contentHash: hash,
-          size: Buffer.from(enc.ciphertextB64, 'base64').length,
-          profileName: 'PvP'
-        }
-      });
-      expect(putRes.statusCode).toBe(200);
-      headId = putRes.json<{ snapshot: { snapshotId: string } }>().snapshot.snapshotId;
+async function putSnapshot(
+  app: FastifyInstance,
+  token: string,
+  vaultKey: Uint8Array,
+  profileId: string,
+  baseSnapshotId: string | null,
+  plaintext: string,
+  snapshotId = newSnapshotId()
+) {
+  const dataVersion = 4850;
+  const aad = snapshotAad({ profileId, snapshotId, baseSnapshotId, dataVersion });
+  const enc = await encryptItem(vaultKey, `profile:${profileId}`, aad, new TextEncoder().encode(plaintext));
+  const res = await app.inject({
+    method: 'PUT',
+    url: `/v1/profiles/${profileId}/snapshots`,
+    headers: bearer(token),
+    payload: {
+      snapshotId,
+      baseSnapshotId,
+      kind: 'full',
+      dataVersion,
+      nonceB64: enc.nonceB64,
+      ciphertextB64: enc.ciphertextB64,
+      profileName: 'PvP'
     }
+  });
+  return { res, snapshotId };
+}
 
-    // Snapshot retention capped at 50
-    const snapsRes = await app.inject({
-      method: 'GET',
-      url: '/v1/profiles/pvp/snapshots',
-      headers: { authorization: `Bearer ${deviceToken}` }
-    });
-    expect(snapsRes.json<{ snapshots: unknown[] }>().snapshots.length).toBe(50);
+async function pullAndDecrypt(app: FastifyInstance, token: string, vaultKey: Uint8Array, profileId: string, snapshotId: string) {
+  const res = await app.inject({ method: 'GET', url: `/v1/profiles/${profileId}/snapshots/${snapshotId}`, headers: bearer(token) });
+  expect(res.statusCode).toBe(200);
+  const s = res.json<{ baseSnapshotId: string | null; dataVersion: number; nonceB64: string; ciphertextB64: string }>();
+  const aad = snapshotAad({ profileId, snapshotId, baseSnapshotId: s.baseSnapshotId, dataVersion: s.dataVersion });
+  const plain = await decryptItem(vaultKey, `profile:${profileId}`, aad, { nonceB64: s.nonceB64, ciphertextB64: s.ciphertextB64 });
+  return new TextDecoder().decode(plain);
+}
 
-    // ETag 304 check
-    const profRes1 = await app.inject({
-      method: 'GET',
-      url: '/v1/profiles',
-      headers: { authorization: `Bearer ${deviceToken}` }
-    });
-    const etag = profRes1.headers.etag as string;
-    const profRes2 = await app.inject({
-      method: 'GET',
-      url: '/v1/profiles',
-      headers: { authorization: `Bearer ${deviceToken}`, 'if-none-match': etag }
-    });
-    expect(profRes2.statusCode).toBe(304);
+describe('auth and device trust', () => {
+  it('requires a recovery verifier for the first device and makes it trusted', async () => {
+    const { app } = await createTestApp();
+    const keys = await newDeviceKeys();
+    const noVerifier = await verifyDevice(app, 'Main PC', keys.b64);
+    expect(noVerifier.statusCode).toBe(400);
+    expect(noVerifier.json<{ error: string }>().error).toBe('recovery_verifier_required');
 
-    // 409 conflict on stale baseSnapshotId
-    const conflictRes = await app.inject({
-      method: 'PUT',
-      url: '/v1/profiles/pvp/snapshots',
-      headers: { authorization: `Bearer ${deviceToken}` },
-      payload: {
-        baseSnapshotId: 'stale-id',
-        kind: 'delta',
-        nonceB64: 'AAAAAAAAAAAA',
-        ciphertextB64: 'AAAA',
-        aad: 'pvp:stale',
-        contentHash: 'a'.repeat(64),
-        size: 3
-      }
-    });
-    expect(conflictRes.statusCode).toBe(409);
+    const first = await firstDevice(app);
+    expect(first.trust).toBe('trusted');
+    expect(first.accountIsNew).toBe(true);
   });
 
-  it('completes X25519 browser link flow, device revocation, quotas, public shares, export, and delete', async () => {
-    const { app } = await createTestApp({ quotaMaxBlobBytes: 1024 });
-
+  it('challenge nonces are single-use', async () => {
+    const { app } = await createTestApp();
+    const keys = await newDeviceKeys();
     const { nonce } = (await app.inject({ method: 'POST', url: '/v1/auth/challenge', payload: {} })).json<{ nonce: string }>();
-    const gameKp = await generateX25519KeyPair();
-    const gamePubB64 = Buffer.from(await exportRawPublicKey(gameKp.publicKey)).toString('base64');
-    const auth = (
-      await app.inject({
-        method: 'POST',
-        url: '/v1/auth/verify',
-        payload: { uuid: testUuid, username: 'Q7Sa', nonce, deviceName: 'Game', x25519PubB64: gamePubB64 }
-      })
-    ).json<{ deviceToken: string; deviceId: string }>();
+    const payload = {
+      uuid: testUuid,
+      username: 'Q7Sa',
+      nonce,
+      deviceName: 'PC',
+      x25519PubB64: keys.b64,
+      recoveryVerifierB64: await recoveryVerifier(generateVaultKey())
+    };
+    expect((await app.inject({ method: 'POST', url: '/v1/auth/verify', payload })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'POST', url: '/v1/auth/verify', payload })).statusCode).toBe(401);
+  });
 
-    // Browser requests link
-    const browserKp = await generateX25519KeyPair();
-    const browserPubRaw = await exportRawPublicKey(browserKp.publicKey);
-    const linkReq = (
-      await app.inject({
-        method: 'POST',
-        url: '/v1/link/request',
-        payload: { deviceName: 'Firefox', x25519PubB64: Buffer.from(browserPubRaw).toString('base64') }
-      })
-    ).json<{ linkId: string; code: string }>();
+  it('a second Minecraft login is pending until a trusted device approves it', async () => {
+    const { app } = await createTestApp();
+    const first = await firstDevice(app);
 
-    const vaultKey = generateVaultKey();
-    const wrapped = await wrapVaultKey(vaultKey, browserPubRaw);
-    const approveRes = await app.inject({
+    const laptopKeys = await newDeviceKeys();
+    const laptop = (await verifyDevice(app, 'Laptop', laptopKeys.b64)).json<VerifyResult>();
+    expect(laptop.trust).toBe('pending');
+    expect(laptop.accountIsNew).toBe(false);
+
+    // Pending device can't touch data, devices, or the account.
+    for (const [method, url] of [
+      ['GET', '/v1/profiles'],
+      ['GET', '/v1/devices'],
+      ['GET', '/v1/export'],
+      ['DELETE', '/v1/account'],
+      ['DELETE', `/v1/devices/${first.deviceId}`]
+    ] as const) {
+      const res = await app.inject({ method, url, headers: bearer(laptop.deviceToken) });
+      expect(res.statusCode, `${method} ${url}`).toBe(403);
+      expect(res.json<{ error: string }>().error).toBe('device_pending');
+    }
+    const blockedPut = await putSnapshot(app, laptop.deviceToken, generateVaultKey(), 'pvp', null, 'fov:0.1');
+    expect(blockedPut.res.statusCode).toBe(403);
+
+    // Trusted device sees it as pending and approves it with a wrapped vault key.
+    const list = (await app.inject({ method: 'GET', url: '/v1/devices', headers: bearer(first.deviceToken) })).json<{
+      devices: { id: string; trust: string; x25519PubB64: string }[];
+    }>();
+    const pending = list.devices.find((d) => d.id === laptop.deviceId)!;
+    expect(pending.trust).toBe('pending');
+    const wrapped = await wrapVaultKey(first.vaultKey, fromBase64(pending.x25519PubB64));
+    const approve = await app.inject({
       method: 'POST',
-      url: '/v1/link/approve',
-      headers: { authorization: `Bearer ${auth.deviceToken}` },
-      payload: { code: linkReq.code, wrappedVaultKey: wrapped }
+      url: `/v1/devices/${laptop.deviceId}/approve`,
+      headers: bearer(first.deviceToken),
+      payload: { wrappedVaultKey: wrapped }
     });
-    expect(approveRes.statusCode).toBe(200);
+    expect(approve.statusCode).toBe(200);
 
-    const claim = (await app.inject({ method: 'GET', url: `/v1/link/${linkReq.linkId}` })).json<{
-      status: string;
-      deviceToken: string;
+    const self = (await app.inject({ method: 'GET', url: '/v1/devices/self', headers: bearer(laptop.deviceToken) })).json<{
+      trust: string;
       wrappedVaultKey: typeof wrapped;
     }>();
-    expect(claim.status).toBe('approved');
-    expect(await unwrapVaultKey(claim.wrappedVaultKey, browserKp.privateKey)).toEqual(vaultKey);
+    expect(self.trust).toBe('trusted');
+    expect(await unwrapVaultKey(self.wrappedVaultKey, laptopKeys.kp.privateKey)).toEqual(first.vaultKey);
+    expect((await app.inject({ method: 'GET', url: '/v1/profiles', headers: bearer(laptop.deviceToken) })).statusCode).toBe(200);
 
-    // Public share allows global keys and rejects per_device keys
-    const badShare = await app.inject({
+    // Approving again (no longer pending) fails.
+    const again = await app.inject({
       method: 'POST',
-      url: '/v1/shares',
-      headers: { authorization: `Bearer ${auth.deviceToken}` },
-      payload: { name: 'Bad', dataVersion: 4850, settings: { renderDistance: '16' } }
+      url: `/v1/devices/${laptop.deviceId}/approve`,
+      headers: bearer(first.deviceToken),
+      payload: { wrappedVaultKey: wrapped }
     });
-    expect(badShare.statusCode).toBe(400);
+    expect(again.statusCode).toBe(404);
+  });
 
-    const goodShare = await app.inject({
+  it('a pending device can promote itself with the recovery key, rate-limited', async () => {
+    const storage = new MemoryStorage();
+    const config = loadConfig({ TOKEN_SECRET: 'test-secret-that-is-over-32-chars-long!!' });
+    const app = await buildApp({
+      config,
+      storage,
+      enableRateLimit: false,
+      recoverAttemptsPerHour: 3,
+      mojangVerifier: async (u) => ({ id: testUuid, name: u })
+    });
+    const first = await firstDevice(app);
+    const newPc = (await verifyDevice(app, 'New PC', (await newDeviceKeys()).b64)).json<VerifyResult>();
+
+    const wrong = await app.inject({
       method: 'POST',
-      url: '/v1/shares',
-      headers: { authorization: `Bearer ${auth.deviceToken}` },
-      payload: { name: 'PvP', dataVersion: 4850, settings: { fov: '0.3', autoJump: 'false' } }
+      url: '/v1/auth/recover',
+      headers: bearer(newPc.deviceToken),
+      payload: { recoveryVerifierB64: await recoveryVerifier(generateVaultKey()) }
     });
-    expect(goodShare.statusCode).toBe(200);
+    expect(wrong.statusCode).toBe(403);
 
-    // Oversized blob rejected with 413
-    const tooBig = Buffer.alloc(2048).toString('base64');
-    const quotaRes = await app.inject({
+    const right = await app.inject({
+      method: 'POST',
+      url: '/v1/auth/recover',
+      headers: bearer(newPc.deviceToken),
+      payload: { recoveryVerifierB64: await recoveryVerifier(first.vaultKey) }
+    });
+    expect(right.statusCode).toBe(200);
+    expect(right.json<{ trust: string }>().trust).toBe('trusted');
+
+    // Rate limit: a fresh pending device gets 3 attempts per hour per account (2 used above).
+    const other = (await verifyDevice(app, 'Other', (await newDeviceKeys()).b64)).json<VerifyResult>();
+    const bad = { recoveryVerifierB64: await recoveryVerifier(generateVaultKey()) };
+    expect((await app.inject({ method: 'POST', url: '/v1/auth/recover', headers: bearer(other.deviceToken), payload: bad })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'POST', url: '/v1/auth/recover', headers: bearer(other.deviceToken), payload: bad })).statusCode).toBe(429);
+  });
+
+  it('refresh tokens rotate and the old one stops working', async () => {
+    const { app } = await createTestApp();
+    const first = await firstDevice(app);
+    const r1 = await app.inject({ method: 'POST', url: '/v1/auth/refresh', payload: { refreshToken: first.refreshToken } });
+    expect(r1.statusCode).toBe(200);
+    const { refreshToken: second } = r1.json<{ refreshToken: string }>();
+    expect(second).not.toBe(first.refreshToken);
+    expect((await app.inject({ method: 'POST', url: '/v1/auth/refresh', payload: { refreshToken: first.refreshToken } })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'POST', url: '/v1/auth/refresh', payload: { refreshToken: second } })).statusCode).toBe(200);
+  });
+});
+
+describe('browser linking', () => {
+  it('needs the poll secret, issues the device once, then returns 410', async () => {
+    const { app } = await createTestApp();
+    const game = await firstDevice(app);
+    const browser = await newDeviceKeys();
+
+    const link = (
+      await app.inject({ method: 'POST', url: '/v1/link/request', payload: { deviceName: 'Firefox', x25519PubB64: browser.b64 } })
+    ).json<{ linkId: string; code: string; pollSecret: string }>();
+
+    const poll = (secret?: string) =>
+      app.inject({ method: 'GET', url: `/v1/link/${link.linkId}`, headers: secret ? { 'x-link-secret': secret } : {} });
+
+    expect((await poll()).statusCode).toBe(401);
+    expect((await poll('wrong-secret-wrong-secret-wrong')).statusCode).toBe(404);
+    expect((await poll(link.pollSecret)).json<{ status: string }>().status).toBe('pending');
+
+    const pendingInfo = await app.inject({ method: 'GET', url: `/v1/link/pending/${link.code}`, headers: bearer(game.deviceToken) });
+    expect(pendingInfo.statusCode).toBe(200);
+    const wrapped = await wrapVaultKey(game.vaultKey, browser.raw);
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/v1/link/approve',
+          headers: bearer(game.deviceToken),
+          payload: { code: link.code, wrappedVaultKey: wrapped }
+        })
+      ).statusCode
+    ).toBe(200);
+
+    const claim = await poll(link.pollSecret);
+    expect(claim.statusCode).toBe(200);
+    const body = claim.json<{ status: string; deviceToken: string; wrappedVaultKey: typeof wrapped }>();
+    expect(body.status).toBe('approved');
+    expect(await unwrapVaultKey(body.wrappedVaultKey, browser.kp.privateKey)).toEqual(game.vaultKey);
+    expect((await app.inject({ method: 'GET', url: '/v1/profiles', headers: bearer(body.deviceToken) })).statusCode).toBe(200);
+
+    const replay = await poll(link.pollSecret);
+    expect(replay.statusCode).toBe(410);
+    const devices = (await app.inject({ method: 'GET', url: '/v1/devices', headers: bearer(game.deviceToken) })).json<{ devices: unknown[] }>();
+    expect(devices.devices.length).toBe(2);
+  });
+
+  it('pending devices cannot approve link codes', async () => {
+    const { app } = await createTestApp();
+    await firstDevice(app);
+    const pending = (await verifyDevice(app, 'Laptop', (await newDeviceKeys()).b64)).json<VerifyResult>();
+    const browser = await newDeviceKeys();
+    const link = (
+      await app.inject({ method: 'POST', url: '/v1/link/request', payload: { deviceName: 'Edge', x25519PubB64: browser.b64 } })
+    ).json<{ code: string }>();
+    const res = await app.inject({
+      method: 'POST',
+      url: '/v1/link/approve',
+      headers: bearer(pending.deviceToken),
+      payload: { code: link.code, wrappedVaultKey: await wrapVaultKey(generateVaultKey(), browser.raw) }
+    });
+    expect(res.statusCode).toBe(403);
+  });
+});
+
+describe('snapshots', () => {
+  it('round-trips ciphertext with the contract AAD, including identical plaintext saved twice', async () => {
+    const { app } = await createTestApp();
+    const dev = await firstDevice(app);
+
+    const a = await putSnapshot(app, dev.deviceToken, dev.vaultKey, 'pvp', null, 'fov:0.5\n');
+    expect(a.res.statusCode).toBe(200);
+    const b = await putSnapshot(app, dev.deviceToken, dev.vaultKey, 'pvp', a.snapshotId, 'fov:0.9\n');
+    expect(b.res.statusCode).toBe(200);
+    // Revert to the same content as `a` (this broke with the old plaintext-hash dedup).
+    const c = await putSnapshot(app, dev.deviceToken, dev.vaultKey, 'pvp', b.snapshotId, 'fov:0.5\n');
+    expect(c.res.statusCode).toBe(200);
+    // Same content in another profile.
+    const d = await putSnapshot(app, dev.deviceToken, dev.vaultKey, 'building', null, 'fov:0.5\n');
+    expect(d.res.statusCode).toBe(200);
+
+    expect(await pullAndDecrypt(app, dev.deviceToken, dev.vaultKey, 'pvp', a.snapshotId)).toBe('fov:0.5\n');
+    expect(await pullAndDecrypt(app, dev.deviceToken, dev.vaultKey, 'pvp', c.snapshotId)).toBe('fov:0.5\n');
+    expect(await pullAndDecrypt(app, dev.deviceToken, dev.vaultKey, 'building', d.snapshotId)).toBe('fov:0.5\n');
+  });
+
+  it('rejects stale bases, duplicate ids and bad ids; supports ETag 304', async () => {
+    const { app } = await createTestApp();
+    const dev = await firstDevice(app);
+    const a = await putSnapshot(app, dev.deviceToken, dev.vaultKey, 'pvp', null, 'x');
+
+    const stale = await putSnapshot(app, dev.deviceToken, dev.vaultKey, 'pvp', null, 'y');
+    expect(stale.res.statusCode).toBe(409);
+    expect(stale.res.json<{ error: string; currentHeadSnapshotId: string }>()).toMatchObject({
+      error: 'conflict',
+      currentHeadSnapshotId: a.snapshotId
+    });
+
+    const dup = await putSnapshot(app, dev.deviceToken, dev.vaultKey, 'pvp', a.snapshotId, 'z', a.snapshotId);
+    expect(dup.res.statusCode).toBe(409);
+    expect(dup.res.json<{ error: string }>().error).toBe('duplicate_snapshot');
+
+    const badProfile = await app.inject({ method: 'PUT', url: '/v1/profiles/Bad!Id/snapshots', headers: bearer(dev.deviceToken), payload: {} });
+    expect(badProfile.statusCode).toBe(400);
+
+    const p1 = await app.inject({ method: 'GET', url: '/v1/profiles', headers: bearer(dev.deviceToken) });
+    const p2 = await app.inject({
+      method: 'GET',
+      url: '/v1/profiles',
+      headers: { ...bearer(dev.deviceToken), 'if-none-match': p1.headers.etag as string }
+    });
+    expect(p2.statusCode).toBe(304);
+  });
+
+  it('keeps 50 snapshots per profile and really frees the pruned bytes', async () => {
+    const { app, storage } = await createTestApp({ maxSnapshotsPerProfile: 50 });
+    const dev = await firstDevice(app);
+    let head: string | null = null;
+    for (let i = 0; i < 53; i++) {
+      const r = await putSnapshot(app, dev.deviceToken, dev.vaultKey, 'pvp', head, `fov:0.${i}\n`);
+      expect(r.res.statusCode).toBe(200);
+      head = r.snapshotId;
+    }
+    const list = (await app.inject({ method: 'GET', url: '/v1/profiles/pvp/snapshots', headers: bearer(dev.deviceToken) })).json<{
+      snapshots: { byteSize: number }[];
+    }>();
+    expect(list.snapshots.length).toBe(50);
+    const listed = list.snapshots.reduce((n, s) => n + s.byteSize, 0);
+    const accountUuid = testUuid;
+    expect(await storage.getAccountUsageBytes(accountUuid)).toBe(listed);
+  });
+
+  it('enforces the per-snapshot size limit', async () => {
+    const { app } = await createTestApp({ quotaMaxBlobBytes: 1024 });
+    const dev = await firstDevice(app);
+    const res = await app.inject({
       method: 'PUT',
       url: '/v1/profiles/big/snapshots',
-      headers: { authorization: `Bearer ${auth.deviceToken}` },
+      headers: bearer(dev.deviceToken),
       payload: {
+        snapshotId: newSnapshotId(),
         baseSnapshotId: null,
         kind: 'full',
-        nonceB64: 'AAAAAAAAAAAA',
-        ciphertextB64: tooBig,
-        aad: 'big:0',
-        contentHash: 'b'.repeat(64),
-        size: 2048
+        dataVersion: 4850,
+        nonceB64: 'AAAAAAAAAAAAAAAA',
+        ciphertextB64: Buffer.alloc(2048).toString('base64')
       }
     });
-    expect(quotaRes.statusCode).toBe(413);
+    expect(res.statusCode).toBe(413);
+  });
+});
 
-    // Export & Delete account
-    const expRes = await app.inject({
-      method: 'GET',
-      url: '/v1/export',
-      headers: { authorization: `Bearer ${auth.deviceToken}` }
+describe('shares, export and deletion', () => {
+  it('public shares only take global keys and do not reveal the owner', async () => {
+    const { app } = await createTestApp();
+    const dev = await firstDevice(app);
+    const bad = await app.inject({
+      method: 'POST',
+      url: '/v1/shares',
+      headers: bearer(dev.deviceToken),
+      payload: { name: 'Bad', dataVersion: 4850, settings: { renderDistance: '16' } }
     });
-    expect(expRes.statusCode).toBe(200);
-    expect(expRes.json<{ devices: unknown[] }>().devices.length).toBe(2);
+    expect(bad.statusCode).toBe(400);
+    const good = await app.inject({
+      method: 'POST',
+      url: '/v1/shares',
+      headers: bearer(dev.deviceToken),
+      payload: { name: 'PvP', dataVersion: 4850, settings: { fov: '0.3', autoJump: 'false' } }
+    });
+    expect(good.statusCode).toBe(200);
+    const share = await app.inject({ method: 'GET', url: `/v1/shares/${good.json<{ shareId: string }>().shareId}` });
+    expect(share.statusCode).toBe(200);
+    expect(share.json()).not.toHaveProperty('accountUuid');
+  });
 
-    const delRes = await app.inject({
-      method: 'DELETE',
-      url: '/v1/account',
-      headers: { authorization: `Bearer ${auth.deviceToken}` }
-    });
-    expect(delRes.statusCode).toBe(200);
+  it('export includes ciphertext but no token hashes; deleting the account removes everything', async () => {
+    const { app, storage } = await createTestApp();
+    const dev = await firstDevice(app);
+    await putSnapshot(app, dev.deviceToken, dev.vaultKey, 'pvp', null, 'fov:0.5\n');
+
+    const exp = await app.inject({ method: 'GET', url: '/v1/export', headers: bearer(dev.deviceToken) });
+    expect(exp.statusCode).toBe(200);
+    const text = exp.body;
+    expect(text).not.toContain('refreshTokenHash');
+    expect(text).not.toContain('recoveryVerifierHash');
+    expect(exp.json<{ snapshots: { ciphertextB64: string }[] }>().snapshots[0].ciphertextB64.length).toBeGreaterThan(0);
+
+    expect((await app.inject({ method: 'DELETE', url: '/v1/account', headers: bearer(dev.deviceToken) })).statusCode).toBe(200);
+    expect(await storage.getAccount(testUuid)).toBeNull();
+    expect(await storage.getAccountUsageBytes(testUuid)).toBe(0);
+    expect((await app.inject({ method: 'GET', url: '/v1/profiles', headers: bearer(dev.deviceToken) })).statusCode).toBe(401);
   });
 });

@@ -1,5 +1,4 @@
-import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -9,9 +8,16 @@ import type {
   DeviceRecord,
   ProfileRecord,
   PublicShareRecord,
-  SnapshotRecord,
-  StorageBackend
+  PutSnapshotParams,
+  PutSnapshotResult,
+  SnapshotMeta,
+  SnapshotWithCiphertext,
+  StorageBackend,
+  WrappedVaultKey
 } from './types.js';
+
+const SNAPSHOT_META_COLUMNS =
+  'account_uuid, snapshot_id, profile_id, base_snapshot_id, kind, data_version, byte_size, source_device_id, created_at';
 
 export class PostgresStorage implements StorageBackend {
   private readonly pool: pg.Pool;
@@ -20,11 +26,13 @@ export class PostgresStorage implements StorageBackend {
     this.pool = new pg.Pool({ connectionString: databaseUrl });
   }
 
+  /** Runs every migrations/*.sql file in name order. Files must be idempotent. */
   async migrate(): Promise<void> {
     const here = path.dirname(fileURLToPath(import.meta.url));
-    const sqlPath = path.resolve(here, '../../migrations/001_init.sql');
-    const sql = readFileSync(sqlPath, 'utf8');
-    await this.pool.query(sql);
+    const dir = path.resolve(here, '../../migrations');
+    for (const file of readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) {
+      await this.pool.query(readFileSync(path.join(dir, file), 'utf8'));
+    }
   }
 
   async ping(): Promise<void> {
@@ -35,22 +43,36 @@ export class PostgresStorage implements StorageBackend {
     await this.pool.end();
   }
 
-  async upsertAccount(uuid: string, username: string): Promise<AccountRecord> {
+  async getAccount(uuid: string): Promise<AccountRecord | null> {
+    const res = await this.pool.query('SELECT * FROM accounts WHERE uuid = $1', [uuid]);
+    return res.rows[0] ? mapAccount(res.rows[0]) : null;
+  }
+
+  async createAccountIfAbsent(uuid: string, username: string, recoveryVerifierHash: string | null) {
     const res = await this.pool.query(
-      `INSERT INTO accounts (uuid, username) VALUES ($1, $2)
-       ON CONFLICT (uuid) DO UPDATE SET username = EXCLUDED.username, updated_at = NOW()
-       RETURNING uuid, username, created_at`,
-      [uuid, username]
+      `INSERT INTO accounts (uuid, username, recovery_verifier_hash) VALUES ($1, $2, $3)
+       ON CONFLICT (uuid) DO NOTHING RETURNING uuid`,
+      [uuid, username, recoveryVerifierHash]
     );
-    const r = res.rows[0];
-    return { uuid: r.uuid, username: r.username, createdAt: new Date(r.created_at).toISOString() };
+    if ((res.rowCount ?? 0) > 0) return { created: true };
+    await this.pool.query('UPDATE accounts SET username = $2, updated_at = NOW() WHERE uuid = $1', [uuid, username]);
+    return { created: false };
   }
 
   async createDevice(device: DeviceRecord): Promise<void> {
     await this.pool.query(
-      `INSERT INTO devices (id, account_uuid, device_name, x25519_pub_b64, refresh_token_hash, revoked)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
-      [device.id, device.accountUuid, device.deviceName, device.x25519PubB64, device.refreshTokenHash, device.revoked]
+      `INSERT INTO devices (id, account_uuid, device_name, x25519_pub_b64, refresh_token_hash, trust, wrapped_vault_key, revoked)
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)`,
+      [
+        device.id,
+        device.accountUuid,
+        device.deviceName,
+        device.x25519PubB64,
+        device.refreshTokenHash,
+        device.trust,
+        device.wrappedVaultKey ? JSON.stringify(device.wrappedVaultKey) : null,
+        device.revoked
+      ]
     );
   }
 
@@ -62,6 +84,14 @@ export class PostgresStorage implements StorageBackend {
   async findDeviceByRefreshHash(hash: string): Promise<DeviceRecord | null> {
     const res = await this.pool.query('SELECT * FROM devices WHERE refresh_token_hash = $1 AND revoked = FALSE', [hash]);
     return res.rows[0] ? mapDevice(res.rows[0]) : null;
+  }
+
+  async rotateRefreshToken(deviceId: string, oldHash: string, newHash: string): Promise<boolean> {
+    const res = await this.pool.query(
+      'UPDATE devices SET refresh_token_hash = $3 WHERE id = $1 AND refresh_token_hash = $2 AND revoked = FALSE',
+      [deviceId, oldHash, newHash]
+    );
+    return (res.rowCount ?? 0) > 0;
   }
 
   async listDevices(accountUuid: string): Promise<DeviceRecord[]> {
@@ -82,8 +112,17 @@ export class PostgresStorage implements StorageBackend {
 
   async revokeDevice(accountUuid: string, deviceId: string): Promise<boolean> {
     const res = await this.pool.query(
-      'UPDATE devices SET revoked = TRUE WHERE id = $1 AND account_uuid = $2',
+      'UPDATE devices SET revoked = TRUE WHERE id = $1 AND account_uuid = $2 AND revoked = FALSE',
       [deviceId, accountUuid]
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  async trustDevice(accountUuid: string, deviceId: string, wrappedVaultKey: WrappedVaultKey | null): Promise<boolean> {
+    const res = await this.pool.query(
+      `UPDATE devices SET trust = 'trusted', wrapped_vault_key = $3::jsonb
+       WHERE id = $1 AND account_uuid = $2 AND revoked = FALSE AND trust = 'pending'`,
+      [deviceId, accountUuid, wrappedVaultKey ? JSON.stringify(wrappedVaultKey) : null]
     );
     return (res.rowCount ?? 0) > 0;
   }
@@ -92,17 +131,23 @@ export class PostgresStorage implements StorageBackend {
     await this.pool.query('UPDATE devices SET last_seen_at = NOW() WHERE id = $1', [deviceId]);
   }
 
-  async createLinkRequest(link: DeviceLinkRecord): Promise<void> {
-    await this.pool.query(
-      `INSERT INTO device_links (link_id, code, device_name, x25519_pub_b64, status, expires_at)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
-      [link.linkId, link.code, link.deviceName, link.x25519PubB64, link.status, link.expiresAt]
-    );
+  async putNonce(nonce: string, expiresAt: Date): Promise<void> {
+    await this.pool.query('DELETE FROM auth_nonces WHERE expires_at < NOW()');
+    await this.pool.query('INSERT INTO auth_nonces (nonce, expires_at) VALUES ($1, $2)', [nonce, expiresAt]);
   }
 
-  async getLinkById(linkId: string): Promise<DeviceLinkRecord | null> {
-    const res = await this.pool.query('SELECT * FROM device_links WHERE link_id = $1', [linkId]);
-    return res.rows[0] ? mapLink(res.rows[0]) : null;
+  async consumeNonce(nonce: string): Promise<boolean> {
+    const res = await this.pool.query('DELETE FROM auth_nonces WHERE nonce = $1 RETURNING expires_at', [nonce]);
+    return res.rows[0] ? new Date(res.rows[0].expires_at).getTime() > Date.now() : false;
+  }
+
+  async createLinkRequest(link: DeviceLinkRecord): Promise<void> {
+    await this.pool.query('DELETE FROM device_links WHERE expires_at < NOW()');
+    await this.pool.query(
+      `INSERT INTO device_links (link_id, code, device_name, x25519_pub_b64, poll_secret_hash, status, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [link.linkId, link.code, link.deviceName, link.x25519PubB64, link.pollSecretHash, link.status, link.expiresAt]
+    );
   }
 
   async getLinkByCode(code: string): Promise<DeviceLinkRecord | null> {
@@ -110,34 +155,37 @@ export class PostgresStorage implements StorageBackend {
     return res.rows[0] ? mapLink(res.rows[0]) : null;
   }
 
-  async approveLink(
-    code: string,
-    accountUuid: string,
-    wrappedVaultKey: { ephemeralPubB64: string; nonceB64: string; ciphertextB64: string }
-  ): Promise<boolean> {
+  async approveLink(code: string, accountUuid: string, wrappedVaultKey: WrappedVaultKey): Promise<boolean> {
     const res = await this.pool.query(
-      `UPDATE device_links
-       SET status = 'approved', account_uuid = $2, wrapped_vault_key = $3::jsonb
-       WHERE code = $1 AND expires_at > NOW()`,
+      `UPDATE device_links SET status = 'approved', account_uuid = $2, wrapped_vault_key = $3::jsonb
+       WHERE code = $1 AND status = 'pending' AND expires_at > NOW()`,
       [code, accountUuid, JSON.stringify(wrappedVaultKey)]
     );
     return (res.rowCount ?? 0) > 0;
   }
 
-  async listProfiles(accountUuid: string): Promise<ProfileRecord[]> {
+  async consumeLink(linkId: string, pollSecretHash: string) {
     const res = await this.pool.query(
-      'SELECT * FROM profiles WHERE account_uuid = $1 ORDER BY updated_at DESC',
-      [accountUuid]
+      `UPDATE device_links SET status = 'consumed'
+       WHERE link_id = $1 AND poll_secret_hash = $2 AND status = 'approved' AND expires_at > NOW()
+       RETURNING *`,
+      [linkId, pollSecretHash]
     );
-    return res.rows.map(mapProfile);
+    if (res.rows[0]) return mapLink(res.rows[0]);
+    const cur = await this.pool.query(
+      'SELECT status, expires_at FROM device_links WHERE link_id = $1 AND poll_secret_hash = $2',
+      [linkId, pollSecretHash]
+    );
+    const row = cur.rows[0];
+    if (!row) return null;
+    if (row.status === 'consumed') return 'consumed' as const;
+    if (new Date(row.expires_at).getTime() < Date.now()) return null;
+    return 'pending' as const;
   }
 
-  async getProfile(accountUuid: string, profileId: string): Promise<ProfileRecord | null> {
-    const res = await this.pool.query(
-      'SELECT * FROM profiles WHERE account_uuid = $1 AND profile_id = $2',
-      [accountUuid, profileId]
-    );
-    return res.rows[0] ? mapProfile(res.rows[0]) : null;
+  async listProfiles(accountUuid: string): Promise<ProfileRecord[]> {
+    const res = await this.pool.query('SELECT * FROM profiles WHERE account_uuid = $1 ORDER BY updated_at DESC', [accountUuid]);
+    return res.rows.map(mapProfile);
   }
 
   async getAccountUsageBytes(accountUuid: string): Promise<number> {
@@ -148,82 +196,71 @@ export class PostgresStorage implements StorageBackend {
     return Number(res.rows[0].total);
   }
 
-  async putSnapshot(params: {
-    accountUuid: string;
-    profileId: string;
-    profileName: string;
-    baseSnapshotId: string | null;
-    kind: 'full' | 'delta';
-    nonceB64: string;
-    aad: string;
-    contentHash: string;
-    ciphertextBytes: Buffer;
-    maxSnapshotsPerProfile: number;
-  }): Promise<{ conflict: boolean; snapshot?: SnapshotRecord; profile?: ProfileRecord }> {
+  async putSnapshot(p: PutSnapshotParams): Promise<PutSnapshotResult> {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
-      const existingRes = await client.query(
-        'SELECT * FROM profiles WHERE account_uuid = $1 AND profile_id = $2 FOR UPDATE',
-        [params.accountUuid, params.profileId]
-      );
-      const existing = existingRes.rows[0] ? mapProfile(existingRes.rows[0]) : undefined;
-      const currentHead = existing?.headSnapshotId ?? null;
-      if (currentHead !== params.baseSnapshotId) {
+      // Serialise writers per profile; also covers the first write to a new profile.
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`${p.accountUuid}:${p.profileId}`]);
+
+      const dup = await client.query('SELECT 1 FROM snapshots WHERE account_uuid = $1 AND snapshot_id = $2', [
+        p.accountUuid,
+        p.snapshotId
+      ]);
+      if (dup.rows[0]) {
         await client.query('ROLLBACK');
-        return { conflict: true, profile: existing };
+        return { status: 'duplicate' };
       }
 
-      await client.query(
-        `INSERT INTO blobs (content_hash, ciphertext, byte_size) VALUES ($1, $2, $3)
-         ON CONFLICT (content_hash) DO NOTHING`,
-        [params.contentHash, params.ciphertextBytes, params.ciphertextBytes.length]
-      );
+      const head = await client.query('SELECT head_snapshot_id FROM profiles WHERE account_uuid = $1 AND profile_id = $2', [
+        p.accountUuid,
+        p.profileId
+      ]);
+      const currentHead: string | null = head.rows[0]?.head_snapshot_id ?? null;
+      if (currentHead !== p.baseSnapshotId) {
+        await client.query('ROLLBACK');
+        return { status: 'conflict', currentHeadSnapshotId: currentHead };
+      }
 
-      const snapshotId = `snap_${randomUUID().replace(/-/g, '')}`;
       const snapRes = await client.query(
-        `INSERT INTO snapshots (snapshot_id, account_uuid, profile_id, base_snapshot_id, kind, nonce_b64, aad, content_hash, byte_size)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-         RETURNING *`,
+        `INSERT INTO snapshots (account_uuid, snapshot_id, profile_id, base_snapshot_id, kind, data_version,
+                                nonce_b64, ciphertext, byte_size, source_device_id, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, clock_timestamp())
+         RETURNING ${SNAPSHOT_META_COLUMNS}`,
         [
-          snapshotId,
-          params.accountUuid,
-          params.profileId,
-          params.baseSnapshotId,
-          params.kind,
-          params.nonceB64,
-          params.aad,
-          params.contentHash,
-          params.ciphertextBytes.length
+          p.accountUuid,
+          p.snapshotId,
+          p.profileId,
+          p.baseSnapshotId,
+          p.kind,
+          p.dataVersion,
+          p.nonceB64,
+          p.ciphertext,
+          p.ciphertext.length,
+          p.sourceDeviceId
         ]
       );
 
-      const etag = `"${snapshotId}"`;
       const profRes = await client.query(
         `INSERT INTO profiles (account_uuid, profile_id, profile_name, head_snapshot_id, etag, updated_at)
          VALUES ($1, $2, $3, $4, $5, NOW())
          ON CONFLICT (account_uuid, profile_id)
-         DO UPDATE SET profile_name = EXCLUDED.profile_name, head_snapshot_id = EXCLUDED.head_snapshot_id, etag = EXCLUDED.etag, updated_at = NOW()
+         DO UPDATE SET profile_name = EXCLUDED.profile_name, head_snapshot_id = EXCLUDED.head_snapshot_id,
+                       etag = EXCLUDED.etag, updated_at = NOW()
          RETURNING *`,
-        [params.accountUuid, params.profileId, params.profileName, snapshotId, etag]
+        [p.accountUuid, p.profileId, p.profileName, p.snapshotId, `"${p.snapshotId}"`]
       );
 
+      // Retention: ciphertext lives in the snapshot row, so this really deletes the data.
       await client.query(
-        `DELETE FROM snapshots WHERE snapshot_id IN (
-           SELECT snapshot_id FROM snapshots
-           WHERE account_uuid = $1 AND profile_id = $2
-           ORDER BY created_at DESC
-           OFFSET $3
-         )`,
-        [params.accountUuid, params.profileId, params.maxSnapshotsPerProfile]
+        `DELETE FROM snapshots WHERE account_uuid = $1 AND snapshot_id IN (
+           SELECT snapshot_id FROM snapshots WHERE account_uuid = $1 AND profile_id = $2
+           ORDER BY created_at DESC, snapshot_id DESC OFFSET $3)`,
+        [p.accountUuid, p.profileId, p.maxSnapshotsPerProfile]
       );
 
       await client.query('COMMIT');
-      return {
-        conflict: false,
-        snapshot: mapSnapshot(snapRes.rows[0]),
-        profile: mapProfile(profRes.rows[0])
-      };
+      return { status: 'ok', snapshot: mapSnapshotMeta(snapRes.rows[0]), profile: mapProfile(profRes.rows[0]) };
     } catch (e) {
       await client.query('ROLLBACK');
       throw e;
@@ -232,17 +269,21 @@ export class PostgresStorage implements StorageBackend {
     }
   }
 
-  async listSnapshots(accountUuid: string, profileId: string): Promise<SnapshotRecord[]> {
+  async listSnapshots(accountUuid: string, profileId: string): Promise<SnapshotMeta[]> {
     const res = await this.pool.query(
-      'SELECT * FROM snapshots WHERE account_uuid = $1 AND profile_id = $2 ORDER BY created_at DESC',
+      `SELECT ${SNAPSHOT_META_COLUMNS} FROM snapshots WHERE account_uuid = $1 AND profile_id = $2
+       ORDER BY created_at DESC, snapshot_id DESC`,
       [accountUuid, profileId]
     );
-    return res.rows.map(mapSnapshot);
+    return res.rows.map(mapSnapshotMeta);
   }
 
-  async getBlob(contentHash: string): Promise<Buffer | null> {
-    const res = await this.pool.query('SELECT ciphertext FROM blobs WHERE content_hash = $1', [contentHash]);
-    return res.rows[0] ? (res.rows[0].ciphertext as Buffer) : null;
+  async getSnapshot(accountUuid: string, profileId: string, snapshotId: string): Promise<SnapshotWithCiphertext | null> {
+    const res = await this.pool.query(
+      'SELECT * FROM snapshots WHERE account_uuid = $1 AND profile_id = $2 AND snapshot_id = $3',
+      [accountUuid, profileId, snapshotId]
+    );
+    return res.rows[0] ? mapSnapshotFull(res.rows[0]) : null;
   }
 
   async createPublicShare(share: PublicShareRecord): Promise<void> {
@@ -254,8 +295,8 @@ export class PostgresStorage implements StorageBackend {
 
   async getPublicShare(shareId: string): Promise<PublicShareRecord | null> {
     const res = await this.pool.query('SELECT * FROM public_shares WHERE share_id = $1', [shareId]);
-    if (!res.rows[0]) return null;
     const r = res.rows[0];
+    if (!r) return null;
     return {
       shareId: r.share_id,
       accountUuid: r.account_uuid,
@@ -267,20 +308,35 @@ export class PostgresStorage implements StorageBackend {
   }
 
   async exportAccountData(accountUuid: string) {
-    const accRes = await this.pool.query('SELECT * FROM accounts WHERE uuid = $1', [accountUuid]);
-    const snapsRes = await this.pool.query('SELECT * FROM snapshots WHERE account_uuid = $1 ORDER BY created_at DESC', [accountUuid]);
-    const r = accRes.rows[0];
+    const snaps = await this.pool.query(
+      'SELECT * FROM snapshots WHERE account_uuid = $1 ORDER BY profile_id, created_at DESC',
+      [accountUuid]
+    );
     return {
-      account: r ? { uuid: r.uuid, username: r.username, createdAt: new Date(r.created_at).toISOString() } : null,
+      account: await this.getAccount(accountUuid),
       devices: await this.listDevices(accountUuid),
       profiles: await this.listProfiles(accountUuid),
-      snapshots: snapsRes.rows.map(mapSnapshot)
+      snapshots: snaps.rows.map(mapSnapshotFull)
     };
   }
 
   async deleteAccount(accountUuid: string): Promise<void> {
+    // Devices, links, profiles, snapshots (with ciphertext) and public shares cascade.
     await this.pool.query('DELETE FROM accounts WHERE uuid = $1', [accountUuid]);
   }
+}
+
+function iso(v: unknown): string {
+  return new Date(String(v)).toISOString();
+}
+
+function mapAccount(r: Record<string, unknown>): AccountRecord {
+  return {
+    uuid: String(r.uuid),
+    username: String(r.username),
+    recoveryVerifierHash: r.recovery_verifier_hash ? String(r.recovery_verifier_hash) : null,
+    createdAt: iso(r.created_at)
+  };
 }
 
 function mapDevice(r: Record<string, unknown>): DeviceRecord {
@@ -290,22 +346,26 @@ function mapDevice(r: Record<string, unknown>): DeviceRecord {
     deviceName: String(r.device_name),
     x25519PubB64: String(r.x25519_pub_b64),
     refreshTokenHash: String(r.refresh_token_hash),
+    trust: r.trust === 'trusted' ? 'trusted' : 'pending',
+    wrappedVaultKey: (r.wrapped_vault_key as WrappedVaultKey | null) ?? null,
     revoked: Boolean(r.revoked),
-    createdAt: new Date(String(r.created_at)).toISOString(),
-    lastSeenAt: new Date(String(r.last_seen_at)).toISOString()
+    createdAt: iso(r.created_at),
+    lastSeenAt: iso(r.last_seen_at)
   };
 }
 
 function mapLink(r: Record<string, unknown>): DeviceLinkRecord {
+  const status = r.status === 'approved' || r.status === 'consumed' ? r.status : 'pending';
   return {
     linkId: String(r.link_id),
     code: String(r.code),
     deviceName: String(r.device_name),
     x25519PubB64: String(r.x25519_pub_b64),
-    status: r.status === 'approved' ? 'approved' : 'pending',
+    pollSecretHash: String(r.poll_secret_hash),
+    status,
     accountUuid: r.account_uuid ? String(r.account_uuid) : null,
-    wrappedVaultKey: (r.wrapped_vault_key as DeviceLinkRecord['wrappedVaultKey']) ?? null,
-    expiresAt: new Date(String(r.expires_at)).toISOString()
+    wrappedVaultKey: (r.wrapped_vault_key as WrappedVaultKey | null) ?? null,
+    expiresAt: iso(r.expires_at)
   };
 }
 
@@ -316,21 +376,24 @@ function mapProfile(r: Record<string, unknown>): ProfileRecord {
     profileName: String(r.profile_name),
     headSnapshotId: r.head_snapshot_id ? String(r.head_snapshot_id) : null,
     etag: String(r.etag),
-    updatedAt: new Date(String(r.updated_at)).toISOString()
+    updatedAt: iso(r.updated_at)
   };
 }
 
-function mapSnapshot(r: Record<string, unknown>): SnapshotRecord {
+function mapSnapshotMeta(r: Record<string, unknown>): SnapshotMeta {
   return {
     snapshotId: String(r.snapshot_id),
     accountUuid: String(r.account_uuid),
     profileId: String(r.profile_id),
     baseSnapshotId: r.base_snapshot_id ? String(r.base_snapshot_id) : null,
     kind: r.kind === 'delta' ? 'delta' : 'full',
-    nonceB64: String(r.nonce_b64),
-    aad: String(r.aad),
-    contentHash: String(r.content_hash),
+    dataVersion: Number(r.data_version),
     byteSize: Number(r.byte_size),
-    createdAt: new Date(String(r.created_at)).toISOString()
+    sourceDeviceId: String(r.source_device_id),
+    createdAt: iso(r.created_at)
   };
+}
+
+function mapSnapshotFull(r: Record<string, unknown>): SnapshotWithCiphertext {
+  return { ...mapSnapshotMeta(r), nonceB64: String(r.nonce_b64), ciphertext: r.ciphertext as Buffer };
 }

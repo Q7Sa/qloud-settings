@@ -17,12 +17,20 @@ export const ServiceManifestSchema = z.object({
 });
 export type ServiceManifest = z.infer<typeof ServiceManifestSchema>;
 
+const Base64_32Bytes = z.string().regex(/^[A-Za-z0-9+/]{43}=$/, 'expected base64 of 32 bytes');
+
 export const AuthVerifyRequestSchema = z.object({
   uuid: z.string().regex(/^[0-9a-fA-F-]{32,36}$/),
   username: z.string().min(1).max(32),
   nonce: z.string().min(8).max(128),
   deviceName: z.string().min(1).max(64),
-  x25519PubB64: z.string().min(32).max(128)
+  x25519PubB64: z.string().min(32).max(128),
+  /** Required when the account is new (first device); ignored otherwise. See contract §4. */
+  recoveryVerifierB64: Base64_32Bytes.optional()
+});
+
+export const RecoverRequestSchema = z.object({
+  recoveryVerifierB64: Base64_32Bytes
 });
 
 export const AuthRefreshRequestSchema = z.object({
@@ -49,16 +57,37 @@ export const DeviceRenameSchema = z.object({
   deviceName: z.string().min(1).max(64)
 });
 
+export const DeviceApproveSchema = z.object({
+  wrappedVaultKey: WrappedVaultKeySchema
+});
+
+export const SNAPSHOT_ID_PATTERN = /^snap_[0-9a-f]{32}$/;
+export const PROFILE_ID_PATTERN = /^[a-z0-9_-]{1,64}$/;
+export const SnapshotIdSchema = z.string().regex(SNAPSHOT_ID_PATTERN);
+export const ProfileIdSchema = z.string().regex(PROFILE_ID_PATTERN);
+
 export const PutSnapshotRequestSchema = z.object({
-  baseSnapshotId: z.string().nullable().optional(),
+  snapshotId: SnapshotIdSchema,
+  baseSnapshotId: SnapshotIdSchema.nullable(),
   kind: z.enum(['full', 'delta']),
-  nonceB64: z.string().min(12).max(64),
+  dataVersion: z.number().int().nonnegative(),
+  nonceB64: z.string().regex(/^[A-Za-z0-9+/]{16}$/, 'expected base64 of a 12-byte nonce'),
   ciphertextB64: z.string().min(4).max(750_000),
-  aad: z.string().min(1).max(256),
-  contentHash: z.string().regex(/^[0-9a-f]{64}$/),
-  size: z.number().int().positive().max(524_288),
   profileName: z.string().min(1).max(64).optional()
 });
+
+/**
+ * AAD that binds a snapshot's ciphertext to its metadata (contract §3).
+ * Clients rebuild this from the metadata they expect and never trust an AAD string from the server.
+ */
+export function snapshotAad(params: {
+  profileId: string;
+  snapshotId: string;
+  baseSnapshotId: string | null;
+  dataVersion: number;
+}): string {
+  return `qloud:v1:${params.profileId}:${params.snapshotId}:${params.baseSnapshotId ?? 'root'}:${params.dataVersion}`;
+}
 
 export const CreatePublicShareSchema = z.object({
   name: z.string().min(1).max(64),

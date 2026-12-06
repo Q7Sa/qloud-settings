@@ -1,6 +1,11 @@
+export type WrappedVaultKey = { ephemeralPubB64: string; nonceB64: string; ciphertextB64: string };
+export type DeviceTrust = 'trusted' | 'pending';
+
 export interface AccountRecord {
   uuid: string;
   username: string;
+  /** sha256 hex of the recovery verifier (contract §4); null only for legacy rows. */
+  recoveryVerifierHash: string | null;
   createdAt: string;
 }
 
@@ -10,6 +15,9 @@ export interface DeviceRecord {
   deviceName: string;
   x25519PubB64: string;
   refreshTokenHash: string;
+  trust: DeviceTrust;
+  /** Vault key wrapped to this device by the approving device; null for first devices and recovery. */
+  wrappedVaultKey: WrappedVaultKey | null;
   revoked: boolean;
   createdAt: string;
   lastSeenAt: string;
@@ -20,9 +28,10 @@ export interface DeviceLinkRecord {
   code: string;
   deviceName: string;
   x25519PubB64: string;
-  status: 'pending' | 'approved';
+  pollSecretHash: string;
+  status: 'pending' | 'approved' | 'consumed';
   accountUuid: string | null;
-  wrappedVaultKey: { ephemeralPubB64: string; nonceB64: string; ciphertextB64: string } | null;
+  wrappedVaultKey: WrappedVaultKey | null;
   expiresAt: string;
 }
 
@@ -35,17 +44,21 @@ export interface ProfileRecord {
   updatedAt: string;
 }
 
-export interface SnapshotRecord {
+export interface SnapshotMeta {
   snapshotId: string;
   accountUuid: string;
   profileId: string;
   baseSnapshotId: string | null;
   kind: 'full' | 'delta';
-  nonceB64: string;
-  aad: string;
-  contentHash: string;
+  dataVersion: number;
   byteSize: number;
+  sourceDeviceId: string;
   createdAt: string;
+}
+
+export interface SnapshotWithCiphertext extends SnapshotMeta {
+  nonceB64: string;
+  ciphertext: Buffer;
 }
 
 export interface PublicShareRecord {
@@ -57,43 +70,62 @@ export interface PublicShareRecord {
   createdAt: string;
 }
 
+export interface PutSnapshotParams {
+  accountUuid: string;
+  profileId: string;
+  profileName: string;
+  snapshotId: string;
+  baseSnapshotId: string | null;
+  kind: 'full' | 'delta';
+  dataVersion: number;
+  nonceB64: string;
+  ciphertext: Buffer;
+  sourceDeviceId: string;
+  maxSnapshotsPerProfile: number;
+}
+
+export type PutSnapshotResult =
+  | { status: 'ok'; snapshot: SnapshotMeta; profile: ProfileRecord }
+  | { status: 'conflict'; currentHeadSnapshotId: string | null }
+  | { status: 'duplicate' };
+
 export interface StorageBackend {
   ping(): Promise<void>;
-  upsertAccount(uuid: string, username: string): Promise<AccountRecord>;
+
+  getAccount(uuid: string): Promise<AccountRecord | null>;
+  /** Creates the account only if absent. Returns created=false if it already existed (username is refreshed). */
+  createAccountIfAbsent(uuid: string, username: string, recoveryVerifierHash: string | null): Promise<{ created: boolean }>;
+
   createDevice(device: DeviceRecord): Promise<void>;
   getDevice(deviceId: string): Promise<DeviceRecord | null>;
   findDeviceByRefreshHash(hash: string): Promise<DeviceRecord | null>;
+  /** Atomically replaces the refresh hash if it still equals oldHash and the device isn't revoked. */
+  rotateRefreshToken(deviceId: string, oldHash: string, newHash: string): Promise<boolean>;
   listDevices(accountUuid: string): Promise<DeviceRecord[]>;
   renameDevice(accountUuid: string, deviceId: string, deviceName: string): Promise<boolean>;
   revokeDevice(accountUuid: string, deviceId: string): Promise<boolean>;
+  /** Pending → trusted. Returns false if the device isn't a pending, unrevoked device of this account. */
+  trustDevice(accountUuid: string, deviceId: string, wrappedVaultKey: WrappedVaultKey | null): Promise<boolean>;
   touchDevice(deviceId: string): Promise<void>;
 
+  /** Single-use challenge nonces (shared across replicas). */
+  putNonce(nonce: string, expiresAt: Date): Promise<void>;
+  consumeNonce(nonce: string): Promise<boolean>;
+
   createLinkRequest(link: DeviceLinkRecord): Promise<void>;
-  getLinkById(linkId: string): Promise<DeviceLinkRecord | null>;
   getLinkByCode(code: string): Promise<DeviceLinkRecord | null>;
-  approveLink(
-    code: string,
-    accountUuid: string,
-    wrappedVaultKey: { ephemeralPubB64: string; nonceB64: string; ciphertextB64: string }
-  ): Promise<boolean>;
+  approveLink(code: string, accountUuid: string, wrappedVaultKey: WrappedVaultKey): Promise<boolean>;
+  /**
+   * If the link exists, its poll secret matches and it is approved (and unexpired), marks it consumed
+   * and returns it. Returns 'consumed' if it was already consumed, 'pending' if not yet approved, null otherwise.
+   */
+  consumeLink(linkId: string, pollSecretHash: string): Promise<DeviceLinkRecord | 'consumed' | 'pending' | null>;
 
   listProfiles(accountUuid: string): Promise<ProfileRecord[]>;
-  getProfile(accountUuid: string, profileId: string): Promise<ProfileRecord | null>;
   getAccountUsageBytes(accountUuid: string): Promise<number>;
-  putSnapshot(params: {
-    accountUuid: string;
-    profileId: string;
-    profileName: string;
-    baseSnapshotId: string | null;
-    kind: 'full' | 'delta';
-    nonceB64: string;
-    aad: string;
-    contentHash: string;
-    ciphertextBytes: Buffer;
-    maxSnapshotsPerProfile: number;
-  }): Promise<{ conflict: boolean; snapshot?: SnapshotRecord; profile?: ProfileRecord }>;
-  listSnapshots(accountUuid: string, profileId: string): Promise<SnapshotRecord[]>;
-  getBlob(contentHash: string): Promise<Buffer | null>;
+  putSnapshot(params: PutSnapshotParams): Promise<PutSnapshotResult>;
+  listSnapshots(accountUuid: string, profileId: string): Promise<SnapshotMeta[]>;
+  getSnapshot(accountUuid: string, profileId: string, snapshotId: string): Promise<SnapshotWithCiphertext | null>;
 
   createPublicShare(share: PublicShareRecord): Promise<void>;
   getPublicShare(shareId: string): Promise<PublicShareRecord | null>;
@@ -102,7 +134,7 @@ export interface StorageBackend {
     account: AccountRecord | null;
     devices: DeviceRecord[];
     profiles: ProfileRecord[];
-    snapshots: SnapshotRecord[];
+    snapshots: SnapshotWithCiphertext[];
   }>;
   deleteAccount(accountUuid: string): Promise<void>;
 }

@@ -4,15 +4,19 @@ import {
   AuthRefreshRequestSchema,
   AuthVerifyRequestSchema,
   CreatePublicShareSchema,
+  DeviceApproveSchema,
   DeviceRenameSchema,
   KeyRegistry,
   LinkApproveSchema,
   LinkRequestSchema,
+  PROFILE_ID_PATTERN,
   PutSnapshotRequestSchema,
+  RecoverRequestSchema,
+  SNAPSHOT_ID_PATTERN,
   type OptionsKeysRegistryJson
 } from '@qloud/shared';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,11 +30,11 @@ import {
 } from './auth.js';
 import type { ServerConfig } from './config.js';
 import { SseHub } from './sse.js';
-import type { StorageBackend } from './storage/types.js';
+import type { DeviceRecord, DeviceTrust, SnapshotWithCiphertext, StorageBackend } from './storage/types.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
-    auth?: { accountUuid: string; deviceId: string };
+    auth?: { accountUuid: string; deviceId: string; trust: DeviceTrust };
   }
 }
 
@@ -39,6 +43,8 @@ export interface BuildAppOptions {
   storage: StorageBackend;
   mojangVerifier?: MojangVerifier;
   enableRateLimit?: boolean;
+  /** Max recovery attempts per account per hour (contract §1). */
+  recoverAttemptsPerHour?: number;
 }
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -49,44 +55,120 @@ function loadShareKeyRegistry(): KeyRegistry {
   return new KeyRegistry(data);
 }
 
+function sha256Hex(value: string): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+function safeEqualHex(a: string, b: string): boolean {
+  const ba = Buffer.from(a, 'hex');
+  const bb = Buffer.from(b, 'hex');
+  return ba.length === bb.length && ba.length > 0 && timingSafeEqual(ba, bb);
+}
+
+function fail(reply: FastifyReply, status: number, error: string, message?: string, extra: Record<string, unknown> = {}) {
+  return reply.code(status).send({ error, ...(message ? { message } : {}), ...extra });
+}
+
+function publicDevice(d: DeviceRecord) {
+  return {
+    id: d.id,
+    deviceName: d.deviceName,
+    x25519PubB64: d.x25519PubB64,
+    trust: d.trust,
+    createdAt: d.createdAt,
+    lastSeenAt: d.lastSeenAt
+  };
+}
+
+function snapshotJson(s: SnapshotWithCiphertext, includeCiphertext: boolean) {
+  const base = {
+    snapshotId: s.snapshotId,
+    profileId: s.profileId,
+    baseSnapshotId: s.baseSnapshotId,
+    kind: s.kind,
+    dataVersion: s.dataVersion,
+    byteSize: s.byteSize,
+    sourceDeviceId: s.sourceDeviceId,
+    createdAt: s.createdAt
+  };
+  return includeCiphertext ? { ...base, nonceB64: s.nonceB64, ciphertextB64: s.ciphertext.toString('base64') } : base;
+}
+
 export async function buildApp(options: BuildAppOptions): Promise<FastifyInstance> {
-  const { config, storage, mojangVerifier = defaultMojangVerifier, enableRateLimit = true } = options;
+  const {
+    config,
+    storage,
+    mojangVerifier = defaultMojangVerifier,
+    enableRateLimit = true,
+    recoverAttemptsPerHour = 5
+  } = options;
   const app = Fastify({ logger: false, trustProxy: config.trustProxy, bodyLimit: 1024 * 1024 });
   const sseHub = new SseHub(30_000);
-  const nonces = new Map<string, number>();
   const shareRegistry = loadShareKeyRegistry();
+  // Per-account recovery attempt timestamps. In-memory: per replica, which only makes the limit looser
+  // by the replica count; acceptable for now.
+  const recoverAttempts = new Map<string, number[]>();
 
   await app.register(cors, {
     origin: config.corsOrigins,
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['authorization', 'content-type', 'if-none-match', 'x-link-secret']
   });
 
   if (enableRateLimit) {
-    await app.register(rateLimit, {
-      max: 180,
-      timeWindow: '1 minute'
-    });
+    await app.register(rateLimit, { max: 180, timeWindow: '1 minute' });
   }
+  const strictLimit = (max: number) => ({ config: { rateLimit: { max, timeWindow: '1 minute' } } });
 
   app.addHook('onClose', async () => {
     sseHub.close();
   });
 
-  async function requireAuth(req: FastifyRequest, reply: FastifyReply) {
+  async function authenticate(req: FastifyRequest, reply: FastifyReply, allowPending: boolean) {
     const header = req.headers.authorization;
     if (!header || !header.startsWith('Bearer ')) {
-      return reply.code(401).send({ error: 'Missing bearer token' });
+      return fail(reply, 401, 'unauthorized', 'Missing bearer token');
     }
     const claims = verifyAccessToken(config.tokenSecret, header.slice('Bearer '.length).trim());
     if (!claims) {
-      return reply.code(401).send({ error: 'Invalid or expired token' });
+      return fail(reply, 401, 'unauthorized', 'Invalid or expired token');
     }
     const device = await storage.getDevice(claims.dev);
     if (!device || device.revoked || device.accountUuid !== claims.sub) {
-      return reply.code(401).send({ error: 'Device revoked or unknown' });
+      return fail(reply, 401, 'unauthorized', 'Device revoked or unknown');
+    }
+    if (device.trust !== 'trusted' && !allowPending) {
+      return fail(reply, 403, 'device_pending', 'This device is waiting for approval from a linked device');
     }
     await storage.touchDevice(device.id);
-    req.auth = { accountUuid: claims.sub, deviceId: claims.dev };
+    req.auth = { accountUuid: claims.sub, deviceId: claims.dev, trust: device.trust };
+  }
+  const requireTrusted = (req: FastifyRequest, reply: FastifyReply) => authenticate(req, reply, false);
+  const requireAnyDevice = (req: FastifyRequest, reply: FastifyReply) => authenticate(req, reply, true);
+
+  async function issueDevice(params: {
+    accountUuid: string;
+    deviceName: string;
+    x25519PubB64: string;
+    trust: DeviceTrust;
+    wrappedVaultKey: DeviceRecord['wrappedVaultKey'];
+  }) {
+    const deviceId = `dev_${randomUUID().replace(/-/g, '')}`;
+    const refreshToken = generateRefreshToken();
+    const now = new Date().toISOString();
+    await storage.createDevice({
+      id: deviceId,
+      accountUuid: params.accountUuid,
+      deviceName: params.deviceName,
+      x25519PubB64: params.x25519PubB64,
+      refreshTokenHash: hashToken(refreshToken),
+      trust: params.trust,
+      wrappedVaultKey: params.wrappedVaultKey,
+      revoked: false,
+      createdAt: now,
+      lastSeenAt: now
+    });
+    return { deviceId, refreshToken, deviceToken: issueAccessToken(config.tokenSecret, params.accountUuid, deviceId) };
   }
 
   app.get('/healthz', async () => ({ ok: true }));
@@ -100,71 +182,130 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     }
   });
 
-  app.post('/v1/auth/challenge', async () => {
+  // ---- Auth -------------------------------------------------------------------------------------
+
+  app.post('/v1/auth/challenge', strictLimit(20), async () => {
     const nonce = randomBytes(16).toString('hex');
-    nonces.set(nonce, Date.now() + 5 * 60_000);
+    await storage.putNonce(nonce, new Date(Date.now() + 5 * 60_000));
     return { nonce };
   });
 
-  app.post('/v1/auth/verify', async (req, reply) => {
+  app.post('/v1/auth/verify', strictLimit(20), async (req, reply) => {
     const parsed = AuthVerifyRequestSchema.safeParse(req.body);
-    if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
+    if (!parsed.success) return fail(reply, 400, 'invalid_request', undefined, { details: parsed.error.flatten() });
+    const { uuid, username, nonce, deviceName, x25519PubB64, recoveryVerifierB64 } = parsed.data;
 
-    const { uuid, username, nonce, deviceName, x25519PubB64 } = parsed.data;
-    const expiresAt = nonces.get(nonce);
-    if (!expiresAt || expiresAt < Date.now()) {
-      return reply.code(401).send({ error: 'Expired or unknown challenge nonce' });
+    if (!(await storage.consumeNonce(nonce))) {
+      return fail(reply, 401, 'unauthorized', 'Expired or unknown challenge nonce');
     }
-    nonces.delete(nonce);
-
     const verified = await mojangVerifier(username, nonce);
     const cleanUuid = uuid.replace(/-/g, '').toLowerCase();
     if (!verified || verified.id.toLowerCase() !== cleanUuid) {
-      return reply.code(401).send({ error: 'Mojang hasJoined verification failed' });
+      return fail(reply, 401, 'unauthorized', 'Mojang hasJoined verification failed');
     }
 
-    await storage.upsertAccount(cleanUuid, verified.name);
-    const deviceId = `dev_${randomUUID().replace(/-/g, '')}`;
-    const refreshToken = generateRefreshToken();
-    await storage.createDevice({
-      id: deviceId,
-      accountUuid: cleanUuid,
-      deviceName,
-      x25519PubB64,
-      refreshTokenHash: hashToken(refreshToken),
-      revoked: false,
-      createdAt: new Date().toISOString(),
-      lastSeenAt: new Date().toISOString()
-    });
+    const verifierHash = recoveryVerifierB64 ? sha256Hex(recoveryVerifierB64) : null;
+    if (!verifierHash && !(await storage.getAccount(cleanUuid))) {
+      return fail(reply, 400, 'recovery_verifier_required', 'First device of a new account must send recoveryVerifierB64');
+    }
+    const { created } = await storage.createAccountIfAbsent(cleanUuid, verified.name, verifierHash);
+    if (created && !verifierHash) {
+      // Lost a race with an account deletion; never leave an account without a verifier.
+      await storage.deleteAccount(cleanUuid);
+      return fail(reply, 400, 'recovery_verifier_required', 'First device of a new account must send recoveryVerifierB64');
+    }
 
-    const deviceToken = issueAccessToken(config.tokenSecret, cleanUuid, deviceId);
-    return {
-      deviceId,
-      deviceToken,
-      refreshToken,
-      uuid: cleanUuid,
-      username: verified.name
-    };
+    const trust: DeviceTrust = created ? 'trusted' : 'pending';
+    const issued = await issueDevice({ accountUuid: cleanUuid, deviceName, x25519PubB64, trust, wrappedVaultKey: null });
+    return { ...issued, uuid: cleanUuid, username: verified.name, trust, accountIsNew: created };
   });
 
-  app.post('/v1/auth/refresh', async (req, reply) => {
+  app.post('/v1/auth/refresh', strictLimit(30), async (req, reply) => {
     const parsed = AuthRefreshRequestSchema.safeParse(req.body);
-    if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
+    if (!parsed.success) return fail(reply, 400, 'invalid_request', undefined, { details: parsed.error.flatten() });
 
-    const device = await storage.findDeviceByRefreshHash(hashToken(parsed.data.refreshToken));
-    if (!device) return reply.code(401).send({ error: 'Invalid refresh token' });
+    const oldHash = hashToken(parsed.data.refreshToken);
+    const device = await storage.findDeviceByRefreshHash(oldHash);
+    if (!device) return fail(reply, 401, 'unauthorized', 'Invalid refresh token');
 
-    const deviceToken = issueAccessToken(config.tokenSecret, device.accountUuid, device.id);
-    return { deviceToken };
+    const refreshToken = generateRefreshToken();
+    if (!(await storage.rotateRefreshToken(device.id, oldHash, hashToken(refreshToken)))) {
+      return fail(reply, 401, 'unauthorized', 'Refresh token already used');
+    }
+    return { deviceToken: issueAccessToken(config.tokenSecret, device.accountUuid, device.id), refreshToken };
   });
 
-  app.post('/v1/link/request', async (req, reply) => {
+  app.post('/v1/auth/recover', { preHandler: requireAnyDevice, ...strictLimit(10) }, async (req, reply) => {
+    const parsed = RecoverRequestSchema.safeParse(req.body);
+    if (!parsed.success) return fail(reply, 400, 'invalid_request', undefined, { details: parsed.error.flatten() });
+    const { accountUuid, deviceId, trust } = req.auth!;
+    if (trust === 'trusted') return { trust: 'trusted' };
+
+    const now = Date.now();
+    const attempts = (recoverAttempts.get(accountUuid) ?? []).filter((t) => now - t < 3_600_000);
+    if (attempts.length >= recoverAttemptsPerHour) {
+      return fail(reply, 429, 'rate_limited', 'Too many recovery attempts; try again later');
+    }
+    attempts.push(now);
+    recoverAttempts.set(accountUuid, attempts);
+
+    const account = await storage.getAccount(accountUuid);
+    if (!account?.recoveryVerifierHash || !safeEqualHex(sha256Hex(parsed.data.recoveryVerifierB64), account.recoveryVerifierHash)) {
+      return fail(reply, 403, 'forbidden', 'Recovery key does not match this account');
+    }
+    await storage.trustDevice(accountUuid, deviceId, null);
+    sseHub.broadcast(accountUuid, { type: 'device.approved', deviceId });
+    return { trust: 'trusted' };
+  });
+
+  // ---- Devices ----------------------------------------------------------------------------------
+
+  app.get('/v1/devices/self', { preHandler: requireAnyDevice }, async (req, reply) => {
+    const d = await storage.getDevice(req.auth!.deviceId);
+    if (!d) return fail(reply, 404, 'not_found');
+    return { id: d.id, deviceName: d.deviceName, trust: d.trust, wrappedVaultKey: d.wrappedVaultKey };
+  });
+
+  app.get('/v1/devices', { preHandler: requireTrusted }, async (req) => {
+    const devices = await storage.listDevices(req.auth!.accountUuid);
+    return { devices: devices.map(publicDevice) };
+  });
+
+  app.post('/v1/devices/:id/approve', { preHandler: requireTrusted }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const parsed = DeviceApproveSchema.safeParse(req.body);
+    if (!parsed.success) return fail(reply, 400, 'invalid_request', undefined, { details: parsed.error.flatten() });
+    if (!(await storage.trustDevice(req.auth!.accountUuid, id, parsed.data.wrappedVaultKey))) {
+      return fail(reply, 404, 'not_found', 'No pending device with that id');
+    }
+    sseHub.broadcast(req.auth!.accountUuid, { type: 'device.approved', deviceId: id });
+    return { ok: true };
+  });
+
+  app.patch('/v1/devices/:id', { preHandler: requireTrusted }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const parsed = DeviceRenameSchema.safeParse(req.body);
+    if (!parsed.success) return fail(reply, 400, 'invalid_request', undefined, { details: parsed.error.flatten() });
+    if (!(await storage.renameDevice(req.auth!.accountUuid, id, parsed.data.deviceName))) return fail(reply, 404, 'not_found');
+    return { ok: true };
+  });
+
+  app.delete('/v1/devices/:id', { preHandler: requireTrusted }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!(await storage.revokeDevice(req.auth!.accountUuid, id))) return fail(reply, 404, 'not_found');
+    return { ok: true };
+  });
+
+  // ---- Linking without a Minecraft login (browsers) ------------------------------------------
+
+  app.post('/v1/link/request', strictLimit(10), async (req, reply) => {
     const parsed = LinkRequestSchema.safeParse(req.body);
-    if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
+    if (!parsed.success) return fail(reply, 400, 'invalid_request', undefined, { details: parsed.error.flatten() });
 
     const linkId = `lnk_${randomUUID().replace(/-/g, '')}`;
     const raw = randomBytes(4).toString('hex').toUpperCase();
     const code = `${raw.slice(0, 4)}-${raw.slice(4, 8)}`;
+    const pollSecret = randomBytes(32).toString('base64url');
     const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
 
     await storage.createLinkRequest({
@@ -172,173 +313,141 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       code,
       deviceName: parsed.data.deviceName,
       x25519PubB64: parsed.data.x25519PubB64,
+      pollSecretHash: sha256Hex(pollSecret),
       status: 'pending',
       accountUuid: null,
       wrappedVaultKey: null,
       expiresAt
     });
-
-    return { linkId, code, expiresAt };
+    return { linkId, code, pollSecret, expiresAt };
   });
 
-  app.get('/v1/link/pending/:code', { preHandler: requireAuth }, async (req, reply) => {
+  app.get('/v1/link/pending/:code', { preHandler: requireTrusted }, async (req, reply) => {
     const { code } = req.params as { code: string };
     const link = await storage.getLinkByCode(code.trim().toUpperCase());
-    if (!link || new Date(link.expiresAt).getTime() < Date.now()) {
-      return reply.code(404).send({ error: 'Link code not found or expired' });
+    if (!link || link.status !== 'pending' || new Date(link.expiresAt).getTime() < Date.now()) {
+      return fail(reply, 404, 'not_found', 'Link code not found or expired');
     }
-    return {
-      code: link.code,
-      deviceName: link.deviceName,
-      x25519PubB64: link.x25519PubB64,
-      expiresAt: link.expiresAt
-    };
+    return { code: link.code, deviceName: link.deviceName, x25519PubB64: link.x25519PubB64, expiresAt: link.expiresAt };
   });
 
-  app.post('/v1/link/approve', { preHandler: requireAuth }, async (req, reply) => {
+  app.post('/v1/link/approve', { preHandler: requireTrusted }, async (req, reply) => {
     const parsed = LinkApproveSchema.safeParse(req.body);
-    if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
-
-    const code = parsed.data.code.trim().toUpperCase();
-    const ok = await storage.approveLink(code, req.auth!.accountUuid, parsed.data.wrappedVaultKey);
-    if (!ok) return reply.code(404).send({ error: 'Link code not found or expired' });
+    if (!parsed.success) return fail(reply, 400, 'invalid_request', undefined, { details: parsed.error.flatten() });
+    const ok = await storage.approveLink(parsed.data.code.trim().toUpperCase(), req.auth!.accountUuid, parsed.data.wrappedVaultKey);
+    if (!ok) return fail(reply, 404, 'not_found', 'Link code not found or expired');
     return { ok: true };
   });
 
-  app.get('/v1/link/:linkId', async (req, reply) => {
+  app.get('/v1/link/:linkId', strictLimit(60), async (req, reply) => {
     const { linkId } = req.params as { linkId: string };
-    const link = await storage.getLinkById(linkId);
-    if (!link) return reply.code(404).send({ error: 'Link not found' });
-    if (link.status !== 'approved' || !link.accountUuid || !link.wrappedVaultKey) {
-      return { status: 'pending' };
-    }
+    const secret = req.headers['x-link-secret'];
+    if (typeof secret !== 'string' || secret.length < 16) return fail(reply, 401, 'unauthorized', 'Missing X-Link-Secret');
 
-    const deviceId = `dev_${randomUUID().replace(/-/g, '')}`;
-    const refreshToken = generateRefreshToken();
-    await storage.createDevice({
-      id: deviceId,
-      accountUuid: link.accountUuid,
-      deviceName: link.deviceName,
-      x25519PubB64: link.x25519PubB64,
-      refreshTokenHash: hashToken(refreshToken),
-      revoked: false,
-      createdAt: new Date().toISOString(),
-      lastSeenAt: new Date().toISOString()
+    const result = await storage.consumeLink(linkId, sha256Hex(secret));
+    if (result === null) return fail(reply, 404, 'not_found', 'Link not found or expired');
+    if (result === 'consumed') return fail(reply, 410, 'link_consumed', 'This link was already used');
+    if (result === 'pending' || !result.accountUuid || !result.wrappedVaultKey) return { status: 'pending' };
+
+    const issued = await issueDevice({
+      accountUuid: result.accountUuid,
+      deviceName: result.deviceName,
+      x25519PubB64: result.x25519PubB64,
+      trust: 'trusted',
+      wrappedVaultKey: result.wrappedVaultKey
     });
-    const deviceToken = issueAccessToken(config.tokenSecret, link.accountUuid, deviceId);
-
-    return {
-      status: 'approved',
-      deviceId,
-      deviceToken,
-      refreshToken,
-      wrappedVaultKey: link.wrappedVaultKey
-    };
+    return { status: 'approved', ...issued, wrappedVaultKey: result.wrappedVaultKey };
   });
 
-  app.get('/v1/devices', { preHandler: requireAuth }, async (req) => {
-    const devices = await storage.listDevices(req.auth!.accountUuid);
+  // ---- Profiles & snapshots -------------------------------------------------------------------
+
+  app.get('/v1/profiles', { preHandler: requireTrusted }, async (req, reply) => {
+    const profiles = await storage.listProfiles(req.auth!.accountUuid);
+    const etag = `"${createHash('sha256')
+      .update(profiles.map((p) => `${p.profileId}:${p.headSnapshotId ?? '0'}:${p.profileName}`).join('|'))
+      .digest('base64url')}"`;
+    if (req.headers['if-none-match'] === etag) return reply.code(304).send();
+    reply.header('ETag', etag);
     return {
-      devices: devices.map((d) => ({
-        id: d.id,
-        deviceName: d.deviceName,
-        x25519PubB64: d.x25519PubB64,
-        createdAt: d.createdAt,
-        lastSeenAt: d.lastSeenAt
+      profiles: profiles.map((p) => ({
+        profileId: p.profileId,
+        profileName: p.profileName,
+        headSnapshotId: p.headSnapshotId,
+        updatedAt: p.updatedAt
       }))
     };
   });
 
-  app.patch('/v1/devices/:id', { preHandler: requireAuth }, async (req, reply) => {
-    const { id } = req.params as { id: string };
-    const parsed = DeviceRenameSchema.safeParse(req.body);
-    if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
-    const ok = await storage.renameDevice(req.auth!.accountUuid, id, parsed.data.deviceName);
-    if (!ok) return reply.code(404).send({ error: 'Device not found' });
-    return { ok: true };
-  });
-
-  app.delete('/v1/devices/:id', { preHandler: requireAuth }, async (req, reply) => {
-    const { id } = req.params as { id: string };
-    const ok = await storage.revokeDevice(req.auth!.accountUuid, id);
-    if (!ok) return reply.code(404).send({ error: 'Device not found' });
-    return { ok: true };
-  });
-
-  app.get('/v1/profiles', { preHandler: requireAuth }, async (req, reply) => {
-    const profiles = await storage.listProfiles(req.auth!.accountUuid);
-    const etag = `"${profiles.map((p) => `${p.profileId}:${p.headSnapshotId ?? '0'}`).join('|')}"`;
-    if (req.headers['if-none-match'] === etag) {
-      return reply.code(304).send();
-    }
-    reply.header('ETag', etag);
-    return { profiles };
-  });
-
-  app.put('/v1/profiles/:id/snapshots', { preHandler: requireAuth }, async (req, reply) => {
-    const { id } = req.params as { id: string };
+  app.put('/v1/profiles/:profileId/snapshots', { preHandler: requireTrusted }, async (req, reply) => {
+    const { profileId } = req.params as { profileId: string };
+    if (!PROFILE_ID_PATTERN.test(profileId)) return fail(reply, 400, 'invalid_request', 'Invalid profileId');
     const parsed = PutSnapshotRequestSchema.safeParse(req.body);
-    if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
+    if (!parsed.success) return fail(reply, 400, 'invalid_request', undefined, { details: parsed.error.flatten() });
+    const body = parsed.data;
 
-    const ciphertextBytes = Buffer.from(parsed.data.ciphertextB64, 'base64');
-    if (ciphertextBytes.length > config.quotaMaxBlobBytes) {
-      return reply.code(413).send({ error: 'Blob exceeds 512 KB limit' });
+    const ciphertext = Buffer.from(body.ciphertextB64, 'base64');
+    if (ciphertext.length > config.quotaMaxBlobBytes) {
+      return fail(reply, 413, 'too_large', `Snapshot exceeds ${config.quotaMaxBlobBytes} bytes`);
     }
     const used = await storage.getAccountUsageBytes(req.auth!.accountUuid);
-    if (used + ciphertextBytes.length > config.quotaMaxAccountBytes) {
-      return reply.code(413).send({ error: 'Account storage quota (5 MB) exceeded' });
+    if (used + ciphertext.length > config.quotaMaxAccountBytes) {
+      return fail(reply, 413, 'quota_exceeded', 'Account storage quota exceeded');
     }
 
     const result = await storage.putSnapshot({
       accountUuid: req.auth!.accountUuid,
-      profileId: id,
-      profileName: parsed.data.profileName ?? id,
-      baseSnapshotId: parsed.data.baseSnapshotId ?? null,
-      kind: parsed.data.kind,
-      nonceB64: parsed.data.nonceB64,
-      aad: parsed.data.aad,
-      contentHash: parsed.data.contentHash,
-      ciphertextBytes,
+      profileId,
+      profileName: body.profileName ?? profileId,
+      snapshotId: body.snapshotId,
+      baseSnapshotId: body.baseSnapshotId,
+      kind: body.kind,
+      dataVersion: body.dataVersion,
+      nonceB64: body.nonceB64,
+      ciphertext,
+      sourceDeviceId: req.auth!.deviceId,
       maxSnapshotsPerProfile: config.maxSnapshotsPerProfile
     });
 
-    if (result.conflict) {
-      return reply.code(409).send({
-        error: 'Snapshot base conflict',
-        currentHeadSnapshotId: result.profile?.headSnapshotId ?? null
+    if (result.status === 'duplicate') return fail(reply, 409, 'duplicate_snapshot', 'snapshotId already exists');
+    if (result.status === 'conflict') {
+      return fail(reply, 409, 'conflict', 'Base snapshot is not the current head', {
+        currentHeadSnapshotId: result.currentHeadSnapshotId
       });
     }
 
     sseHub.broadcast(req.auth!.accountUuid, {
       type: 'profile.updated',
-      profileId: id,
-      snapshotId: result.snapshot!.snapshotId,
+      profileId,
+      snapshotId: result.snapshot.snapshotId,
       sourceDeviceId: req.auth!.deviceId
     });
-
+    const { accountUuid: _a, ...snapshot } = result.snapshot;
     return {
-      snapshot: result.snapshot,
-      profile: result.profile
+      snapshot,
+      profile: {
+        profileId: result.profile.profileId,
+        profileName: result.profile.profileName,
+        headSnapshotId: result.profile.headSnapshotId,
+        updatedAt: result.profile.updatedAt
+      }
     };
   });
 
-  app.get('/v1/profiles/:id/snapshots', { preHandler: requireAuth }, async (req) => {
-    const { id } = req.params as { id: string };
-    const snapshots = await storage.listSnapshots(req.auth!.accountUuid, id);
-    return { snapshots };
+  app.get('/v1/profiles/:profileId/snapshots', { preHandler: requireTrusted }, async (req) => {
+    const { profileId } = req.params as { profileId: string };
+    const snapshots = await storage.listSnapshots(req.auth!.accountUuid, profileId);
+    return { snapshots: snapshots.map(({ accountUuid: _a, ...s }) => s) };
   });
 
-  app.get('/v1/blobs/:hash', { preHandler: requireAuth }, async (req, reply) => {
-    const { hash } = req.params as { hash: string };
-    const buf = await storage.getBlob(hash);
-    if (!buf) return reply.code(404).send({ error: 'Blob not found' });
-    return {
-      contentHash: hash,
-      ciphertextB64: buf.toString('base64')
-    };
+  app.get('/v1/profiles/:profileId/snapshots/:snapshotId', { preHandler: requireTrusted }, async (req, reply) => {
+    const { profileId, snapshotId } = req.params as { profileId: string; snapshotId: string };
+    if (!SNAPSHOT_ID_PATTERN.test(snapshotId)) return fail(reply, 400, 'invalid_request', 'Invalid snapshotId');
+    const snap = await storage.getSnapshot(req.auth!.accountUuid, profileId, snapshotId);
+    if (!snap) return fail(reply, 404, 'not_found');
+    return snapshotJson(snap, true);
   });
 
-  app.get('/v1/events', { preHandler: requireAuth }, async (req, reply) => {
+  app.get('/v1/events', { preHandler: requireTrusted }, async (req, reply) => {
     reply.hijack();
     reply.raw.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
@@ -351,24 +460,24 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     req.raw.on('close', unsubscribe);
   });
 
-  app.post('/v1/shares', { preHandler: requireAuth }, async (req, reply) => {
-    const parsed = CreatePublicShareSchema.safeParse(req.body);
-    if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
+  // ---- Public shares ----------------------------------------------------------------------------
 
-    // Security guarantee: public shares accept ONLY portable global vanilla keys
+  app.post('/v1/shares', { preHandler: requireTrusted }, async (req, reply) => {
+    const parsed = CreatePublicShareSchema.safeParse(req.body);
+    if (!parsed.success) return fail(reply, 400, 'invalid_request', undefined, { details: parsed.error.flatten() });
+
+    // Public shares accept ONLY portable global vanilla keys.
     const portable: Record<string, string> = {};
     for (const [key, val] of Object.entries(parsed.data.settings)) {
       if (shareRegistry.effectiveScope(key) !== 'global') {
-        return reply.code(400).send({ error: `Non-portable key disallowed in public shares: ${key}` });
+        return fail(reply, 400, 'invalid_request', `Non-portable key disallowed in public shares: ${key}`);
       }
       const check = shareRegistry.validate(key, val);
-      if (!check.valid) {
-        return reply.code(400).send({ error: `Invalid value for ${key}: ${check.reason}` });
-      }
+      if (!check.valid) return fail(reply, 400, 'invalid_request', `Invalid value for ${key}: ${check.reason}`);
       portable[key] = val;
     }
 
-    const shareId = randomBytes(6).toString('base64url');
+    const shareId = randomBytes(9).toString('base64url');
     await storage.createPublicShare({
       shareId,
       accountUuid: req.auth!.accountUuid,
@@ -377,24 +486,35 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       settings: portable,
       createdAt: new Date().toISOString()
     });
-    return {
-      shareId,
-      url: `${config.publicBaseUrl}/v1/shares/${shareId}`
-    };
+    return { shareId, url: `${config.publicBaseUrl}/v1/shares/${shareId}` };
   });
 
   app.get('/v1/shares/:shareId', async (req, reply) => {
     const { shareId } = req.params as { shareId: string };
     const share = await storage.getPublicShare(shareId);
-    if (!share) return reply.code(404).send({ error: 'Share not found' });
-    return share;
+    if (!share) return fail(reply, 404, 'not_found');
+    const { accountUuid: _a, ...publicShare } = share;
+    return publicShare;
   });
 
-  app.get('/v1/export', { preHandler: requireAuth }, async (req) => {
-    return storage.exportAccountData(req.auth!.accountUuid);
+  // ---- Account ----------------------------------------------------------------------------------
+
+  app.get('/v1/export', { preHandler: requireTrusted }, async (req) => {
+    const data = await storage.exportAccountData(req.auth!.accountUuid);
+    return {
+      account: data.account ? { uuid: data.account.uuid, username: data.account.username, createdAt: data.account.createdAt } : null,
+      devices: data.devices.map(publicDevice),
+      profiles: data.profiles.map((p) => ({
+        profileId: p.profileId,
+        profileName: p.profileName,
+        headSnapshotId: p.headSnapshotId,
+        updatedAt: p.updatedAt
+      })),
+      snapshots: data.snapshots.map((s) => snapshotJson(s, true))
+    };
   });
 
-  app.delete('/v1/account', { preHandler: requireAuth }, async (req) => {
+  app.delete('/v1/account', { preHandler: requireTrusted }, async (req) => {
     await storage.deleteAccount(req.auth!.accountUuid);
     return { ok: true };
   });
