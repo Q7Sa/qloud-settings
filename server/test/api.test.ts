@@ -16,6 +16,7 @@ import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { MemoryStorage } from '../src/storage/memory.js';
+import { SseHub } from '../src/sse.js';
 
 const testUuid = '1234567890abcdef1234567890abcdef';
 
@@ -180,6 +181,32 @@ describe('auth and device trust', () => {
       payload: { wrappedVaultKey: wrapped }
     });
     expect(again.statusCode).toBe(404);
+  });
+
+  it('tells the account devices when a new PC is waiting for approval (device.pending)', async () => {
+    const events: { account: string; event: any }[] = [];
+    class RecordingHub extends SseHub {
+      override broadcast(account: string, event: unknown): void {
+        events.push({ account, event });
+      }
+    }
+    const hub = new RecordingHub(60_000);
+    const app = await buildApp({
+      config: loadConfig({ TOKEN_SECRET: 'test-secret-that-is-over-32-chars-long!!' }),
+      storage: new MemoryStorage(),
+      enableRateLimit: false,
+      sseHub: hub,
+      mojangVerifier: async (u) => ({ id: testUuid, name: u })
+    });
+    await firstDevice(app);
+    expect(events.filter((e) => e.event.type === 'device.pending')).toHaveLength(0);
+    const keys = await newDeviceKeys();
+    const laptop = (await verifyDevice(app, 'Laptop', keys.b64)).json<VerifyResult>();
+    const pending = events.filter((e) => e.event.type === 'device.pending');
+    expect(pending).toHaveLength(1);
+    expect(pending[0].account).toBe(testUuid);
+    expect(pending[0].event).toMatchObject({ deviceId: laptop.deviceId, deviceName: 'Laptop', x25519PubB64: keys.b64 });
+    hub.close();
   });
 
   it('a pending device can promote itself with the recovery key, rate-limited', async () => {

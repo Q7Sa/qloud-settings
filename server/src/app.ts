@@ -45,6 +45,8 @@ export interface BuildAppOptions {
   enableRateLimit?: boolean;
   /** Max recovery attempts per account per hour (contract §1). */
   recoverAttemptsPerHour?: number;
+  /** Injectable for tests. */
+  sseHub?: SseHub;
 }
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -103,7 +105,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     recoverAttemptsPerHour = 5
   } = options;
   const app = Fastify({ logger: false, trustProxy: config.trustProxy, bodyLimit: 1024 * 1024 });
-  const sseHub = new SseHub(30_000);
+  const sseHub = options.sseHub ?? new SseHub(30_000);
   const shareRegistry = loadShareKeyRegistry();
   // Per-account recovery attempt timestamps. In-memory: per replica, which only makes the limit looser
   // by the replica count; acceptable for now.
@@ -227,6 +229,16 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
 
     const trust: DeviceTrust = created ? 'trusted' : 'pending';
     const issued = await issueDevice({ accountUuid: cleanUuid, deviceName, x25519PubB64, trust, wrappedVaultKey: null });
+    if (trust === 'pending') {
+      // Lets the player's running, trusted instances pop up "New PC wants to join" (passive-sync §4).
+      sseHub.broadcast(cleanUuid, {
+        type: 'device.pending',
+        deviceId: issued.deviceId,
+        deviceName,
+        x25519PubB64,
+        createdAt: new Date().toISOString()
+      });
+    }
     return { ...issued, uuid: cleanUuid, username: verified.name, trust, accountIsNew: created };
   });
 
