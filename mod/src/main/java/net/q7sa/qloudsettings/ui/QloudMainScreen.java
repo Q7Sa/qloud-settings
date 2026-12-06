@@ -63,6 +63,7 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
     private EditBox inputBox;
     private String recoveryKeyNotice;
     private boolean showSupportDetails;
+    private int staleSecretsCount;
 
     public QloudMainScreen(Screen parent, QloudService service) {
         super(Component.translatable("qloudsettings.name"), parent);
@@ -75,6 +76,7 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
             profiles = service.listProfiles();
             backups = service.listBackups();
             detectedMods = service.scanInstalledMods();
+            staleSecretsCount = service.countOtherSecretFiles();
         } catch (IOException e) {
             showBanner("Failed to read local data: " + e.getMessage(), 0xFFEF4444);
         }
@@ -208,6 +210,27 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
                     Component.translatable("qloudsettings.cloud.support_btn"),
                     () -> showSupportDetails = !showSupportDetails
             ));
+
+            if (staleSecretsCount > 0) {
+                int cleanX = trusted ? x + 336 : x + 178;
+                int cleanW = Math.min(176, (x + panelW) - cleanX);
+                if (cleanW >= 110) {
+                    addQloudWidget(McCompat.createButton(
+                            cleanX, 76, cleanW, 20,
+                            Component.literal("Clean Stale Secrets (" + staleSecretsCount + ")"),
+                            () -> {
+                                try {
+                                    int cleaned = service.cleanOtherSecretFiles();
+                                    staleSecretsCount = service.countOtherSecretFiles();
+                                    showBanner("Removed " + cleaned + " stale secret file(s).", 0xFF22C55E);
+                                    init();
+                                } catch (IOException e) {
+                                    showBanner("Cleanup failed: " + e.getMessage(), 0xFFEF4444);
+                                }
+                            }
+                    ));
+                }
+            }
         }
 
         addQloudWidget(McCompat.createButton(
@@ -667,15 +690,22 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
         String activeApi = SyncEngine.resolveApiUrl(cfg);
 
         int accent = cfg.isTrusted() ? 0xFF22C55E : (cfg.isPendingApproval() ? 0xFFF59E0B : 0xFF64748B);
-        canvas.fillCard(x, topY, panelW, 82, 0xE60F172A, 0xFF1E293B, accent);
+        canvas.fillCard(x, topY, panelW, 92, 0xE60F172A, 0xFF1E293B, accent);
         if (cfg.isTrusted()) {
             canvas.drawText("Status: Trusted E2E Vault (" + cfg.linkedAccountName() + ")", x + 12, topY + 10, 0xFF86EFAC);
             canvas.drawText("Device: " + cfg.deviceName() + " · API: " + (activeApi != null ? activeApi : "unconfigured"), x + 12, topY + 26, 0xFFCBD5E1);
             canvas.drawText("Encryption: X25519 + HKDF-SHA256 + AES-256-GCM (Secrets stored outside config/)", x + 12, topY + 42, 0xFF94A3B8);
+            if (staleSecretsCount > 0) {
+                canvas.drawText(
+                        "Found " + staleSecretsCount + " stale secret file(s) from moved/deleted instance folders.",
+                        x + 12, topY + 58, 0xFFFDE68A
+                );
+            }
         } else if (cfg.isPendingApproval()) {
             canvas.drawText("Status: Pending Approval (" + cfg.linkedAccountName() + ")", x + 12, topY + 10, 0xFFFDE68A);
             canvas.drawText("Fingerprint: " + service.currentDeviceFingerprint(), x + 12, topY + 26, 0xFFFEF3C7);
             canvas.drawText("Approve on another linked device OR paste your Recovery Key above.", x + 12, topY + 42, 0xFF94A3B8);
+            canvas.drawText("Moved/renamed this instance? Path changed -> new pending device.", x + 12, topY + 58, 0xFFFDBA74);
         } else {
             canvas.drawText("Status: Offline Local-Only Mode (Zero network traffic)", x + 12, topY + 10, 0xFFF8FAFC);
             canvas.drawText(
@@ -685,9 +715,10 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
                     x + 12, topY + 26, activeApi != null ? 0xFF94A3B8 : 0xFFFBBF24
             );
             canvas.drawText("Web Dashboard: " + (manifest.web() != null ? manifest.web() : "https://qloud.q7sa.net"), x + 12, topY + 42, 0xFF94A3B8);
+            canvas.drawText("Note: moving an instance folder creates a new path identity requiring approval.", x + 12, topY + 58, 0xFF64748B);
         }
 
-        int nextY = topY + 90;
+        int nextY = topY + 100;
         if (recoveryKeyNotice != null) {
             canvas.fillCard(x, nextY, panelW, 44, 0xF0451A03, 0xFFF59E0B, 0xFFFBBF24);
             canvas.drawText("SAVE RECOVERY KEY (shown once — no operator recovery):", x + 12, nextY + 8, 0xFFFDE68A);

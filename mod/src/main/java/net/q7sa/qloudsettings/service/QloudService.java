@@ -356,6 +356,18 @@ public final class QloudService {
         McCompat.reloadOptionsLive(false);
     }
 
+    public int countOtherSecretFiles() {
+        try {
+            return secretStore.listOtherSecretFiles().size();
+        } catch (IOException ignored) {
+            return 0;
+        }
+    }
+
+    public int cleanOtherSecretFiles() throws IOException {
+        return secretStore.cleanOtherSecretFiles();
+    }
+
     public void toggleModEnabled(String modId) throws IOException {
         Set<String> next = new LinkedHashSet<>(config.enabledModIds());
         if (!next.add(modId)) {

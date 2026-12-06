@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.AclEntry;
+import java.nio.file.attribute.AclEntryFlag;
 import java.nio.file.attribute.AclEntryPermission;
 import java.nio.file.attribute.AclEntryType;
 import java.nio.file.attribute.AclFileAttributeView;
@@ -16,6 +17,8 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.UserPrincipal;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -109,6 +112,52 @@ public final class SecretStore {
         Files.deleteIfExists(secretFile);
     }
 
+    /**
+     * Lists sibling {@code secrets-*.json} files in the same private directory belonging to other or moved/deleted instances.
+     */
+    public List<Path> listOtherSecretFiles() throws IOException {
+        Path parent = secretFile.toAbsolutePath().normalize().getParent();
+        if (parent == null || !Files.isDirectory(parent)) {
+            return List.of();
+        }
+        List<Path> others = new ArrayList<>();
+        try (var stream = Files.list(parent)) {
+            for (Path candidate : stream.toList()) {
+                String name = candidate.getFileName().toString();
+                if (!Files.isRegularFile(candidate) || !name.startsWith("secrets-") || !name.endsWith(".json")) {
+                    continue;
+                }
+                if (isSameFileQuietly(candidate, secretFile)) {
+                    continue;
+                }
+                others.add(candidate);
+            }
+        }
+        others.sort(Comparator.comparing(p -> p.getFileName().toString()));
+        return List.copyOf(others);
+    }
+
+    /**
+     * Deletes sibling {@code secrets-*.json} files left behind by moved, renamed, or deleted instances.
+     */
+    public int cleanOtherSecretFiles() throws IOException {
+        int removed = 0;
+        for (Path stale : listOtherSecretFiles()) {
+            if (Files.deleteIfExists(stale)) {
+                removed++;
+            }
+        }
+        return removed;
+    }
+
+    private static boolean isSameFileQuietly(Path a, Path b) {
+        try {
+            return Files.exists(a) && Files.exists(b) && Files.isSameFile(a, b);
+        } catch (IOException e) {
+            return a.toAbsolutePath().normalize().equals(b.toAbsolutePath().normalize());
+        }
+    }
+
     private static void restrictPermissions(Path path, boolean isDir) throws IOException {
         PosixFileAttributeView posix = Files.getFileAttributeView(path, PosixFileAttributeView.class);
         if (posix != null) {
@@ -122,12 +171,14 @@ public final class SecretStore {
         AclFileAttributeView acl = Files.getFileAttributeView(path, AclFileAttributeView.class);
         if (acl != null) {
             UserPrincipal owner = acl.getOwner();
-            AclEntry entry = AclEntry.newBuilder()
+            AclEntry.Builder builder = AclEntry.newBuilder()
                     .setType(AclEntryType.ALLOW)
                     .setPrincipal(owner)
-                    .setPermissions(EnumSet.allOf(AclEntryPermission.class))
-                    .build();
-            acl.setAcl(List.of(entry));
+                    .setPermissions(EnumSet.allOf(AclEntryPermission.class));
+            if (isDir) {
+                builder.setFlags(AclEntryFlag.FILE_INHERIT, AclEntryFlag.DIRECTORY_INHERIT);
+            }
+            acl.setAcl(List.of(builder.build()));
         }
     }
 

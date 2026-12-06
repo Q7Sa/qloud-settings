@@ -46,6 +46,11 @@ class SecretStoreTest {
                     posix.readAttributes().permissions()
             );
         } else {
+            AclFileAttributeView dirAcl = Files.getFileAttributeView(secretFile.getParent(), AclFileAttributeView.class);
+            assertNotNull(dirAcl);
+            assertEquals(1, dirAcl.getAcl().size());
+            assertEquals(dirAcl.getOwner(), dirAcl.getAcl().get(0).principal());
+
             AclFileAttributeView acl = Files.getFileAttributeView(secretFile, AclFileAttributeView.class);
             assertNotNull(acl);
             assertEquals(1, acl.getAcl().size());
@@ -80,5 +85,27 @@ class SecretStoreTest {
         assertFalse(rewritten.contains("legacy-priv"));
         assertFalse(rewritten.contains("legacy-ref"));
         assertFalse(rewritten.contains("vaultKeyBase64"));
+    }
+
+    @Test
+    void listsAndCleansStaleSiblingSecretFilesWithoutTouchingActiveFile() throws IOException {
+        Path activeFile = tempDir.resolve("private/secrets-active11111111.json");
+        Path stale1 = tempDir.resolve("private/secrets-deadbeef00000001.json");
+        Path stale2 = tempDir.resolve("private/secrets-deadbeef00000002.json");
+        Path unrelated = tempDir.resolve("private/notes.txt");
+
+        SecretStore active = new SecretStore(activeFile);
+        active.save(new DeviceSecrets("vk", "priv", "pub", "tok", "ref"));
+        new SecretStore(stale1).save(new DeviceSecrets("vk1", "priv1", "pub1", "tok1", "ref1"));
+        new SecretStore(stale2).save(new DeviceSecrets("vk2", "priv2", "pub2", "tok2", "ref2"));
+        Files.writeString(unrelated, "keep me");
+
+        assertEquals(2, active.listOtherSecretFiles().size());
+        assertEquals(2, active.cleanOtherSecretFiles());
+        assertEquals(0, active.listOtherSecretFiles().size());
+        assertTrue(Files.exists(activeFile));
+        assertTrue(Files.exists(unrelated));
+        assertFalse(Files.exists(stale1));
+        assertFalse(Files.exists(stale2));
     }
 }
