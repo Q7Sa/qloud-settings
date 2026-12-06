@@ -29,7 +29,11 @@ public final class ManifestVerifier {
             "https://qloud-settings.pages.dev/manifest.json"
     );
 
-    public static final String KEYS_RESOURCE = "/net/q7sa/qloudsettings/core/manifest/manifest-keys.properties";
+    public static final String KEYS_RESOURCE = "/net/q7sa/qloudsettings/core/manifest/public-keys.properties";
+
+    private static final byte[] ED25519_SPKI_PREFIX = new byte[]{
+            0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00
+    };
 
     private final List<PublicKey> trustedKeys;
 
@@ -66,17 +70,30 @@ public final class ManifestVerifier {
             for (String propName : List.of("primary", "backup")) {
                 String b64 = props.getProperty(propName, "").trim();
                 if (!b64.isEmpty()) {
-                    byte[] spkiOrRaw = Base64.getDecoder().decode(b64);
-                    byte[] raw32 = spkiOrRaw.length == 32
-                            ? spkiOrRaw
-                            : java.util.Arrays.copyOfRange(spkiOrRaw, spkiOrRaw.length - 32, spkiOrRaw.length);
-                    keys.add(VaultCrypto.importRawEd25519PublicKey(raw32));
+                    keys.add(parseEd25519PublicKey(b64));
                 }
             }
             return List.copyOf(keys);
         } catch (Exception e) {
             throw new IllegalStateException("Failed to read configured manifest public keys", e);
         }
+    }
+
+    public static PublicKey parseEd25519PublicKey(String b64) {
+        byte[] decoded = Base64.getDecoder().decode(Objects.requireNonNull(b64, "b64").trim());
+        byte[] raw32;
+        if (decoded.length == 32) {
+            raw32 = decoded;
+        } else if (decoded.length == 44
+                && java.util.Arrays.equals(decoded, 0, ED25519_SPKI_PREFIX.length, ED25519_SPKI_PREFIX, 0, ED25519_SPKI_PREFIX.length)) {
+            raw32 = java.util.Arrays.copyOfRange(decoded, ED25519_SPKI_PREFIX.length, decoded.length);
+        } else {
+            throw new IllegalArgumentException(
+                    "Manifest public key must be Base64 of 32 raw bytes or 44-byte Ed25519 SPKI DER (got "
+                            + decoded.length + " bytes)"
+            );
+        }
+        return VaultCrypto.importRawEd25519PublicKey(raw32);
     }
 
     public record VerifiedManifest(ServiceManifest manifest, String rawJson) {

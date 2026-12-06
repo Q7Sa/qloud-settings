@@ -54,4 +54,27 @@ class ManifestVerifierTest {
         byte[] tampered = json.replace("qloud-api.q7sa.net", "evil.example.com").getBytes(StandardCharsets.UTF_8);
         assertThrows(SecurityException.class, () -> verifier.verify(tampered, sigB64, 42L, now));
     }
+
+    @Test
+    void parseEd25519PublicKeyAcceptsRaw32AndSpki44AndRejectsMalformedKeys() {
+        KeyPair kp = VaultCrypto.generateEd25519KeyPair();
+        byte[] spki = kp.getPublic().getEncoded();
+        assertEquals(44, spki.length);
+        byte[] raw = java.util.Arrays.copyOfRange(spki, 12, 44);
+
+        assertEquals(kp.getPublic(), ManifestVerifier.parseEd25519PublicKey(Base64.getEncoder().encodeToString(spki)));
+        assertEquals(kp.getPublic(), ManifestVerifier.parseEd25519PublicKey(Base64.getEncoder().encodeToString(raw)));
+
+        // Truncated (31 bytes)
+        assertThrows(IllegalArgumentException.class, () ->
+                ManifestVerifier.parseEd25519PublicKey(Base64.getEncoder().encodeToString(new byte[31])));
+        // Wrong length (48 bytes)
+        assertThrows(IllegalArgumentException.class, () ->
+                ManifestVerifier.parseEd25519PublicKey(Base64.getEncoder().encodeToString(new byte[48])));
+        // Wrong SPKI OID (e.g. X25519 2b 6e instead of Ed25519 2b 65)
+        byte[] x25519Like = spki.clone();
+        x25519Like[7] = 0x6e;
+        assertThrows(IllegalArgumentException.class, () ->
+                ManifestVerifier.parseEd25519PublicKey(Base64.getEncoder().encodeToString(x25519Like)));
+    }
 }
