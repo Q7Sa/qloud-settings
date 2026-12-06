@@ -62,12 +62,10 @@ public final class ClientConfigStore {
             }
         }
 
-        Map<String, String> remoteHeads = new LinkedHashMap<>();
-        if (root.get("remoteHeads") instanceof Map<?, ?> map) {
-            for (Map.Entry<?, ?> e : map.entrySet()) {
-                remoteHeads.put(String.valueOf(e.getKey()), String.valueOf(e.getValue()));
-            }
-        }
+        Map<String, String> remoteHeads = readStringMap(root.get("remoteHeads"));
+        boolean autoApplyRemote = !root.containsKey("autoApplyRemote") || Boolean.TRUE.equals(root.get("autoApplyRemote"));
+        Map<String, String> lastSyncedGlobal = readStringMap(root.get("lastSyncedGlobalSettings"));
+        Map<String, String> queuedLaunch = readStringMap(root.get("queuedLaunchSettings"));
 
         long lastSerial = root.get("lastManifestSerial") instanceof Number n ? n.longValue() : 0L;
         ClientConfig config = new ClientConfig(
@@ -85,7 +83,10 @@ public final class ClientConfigStore {
                 root.get("deviceName") instanceof String dn ? dn : System.getProperty("os.name", "PC"),
                 asString(root.get("linkedAccountUuid")),
                 asString(root.get("linkedAccountName")),
-                remoteHeads
+                remoteHeads,
+                autoApplyRemote,
+                lastSyncedGlobal,
+                queuedLaunch
         );
 
         // One-time migration: strip any legacy inline secrets from config/ into SecretStore.
@@ -132,8 +133,21 @@ public final class ClientConfigStore {
         root.put("linkedAccountUuid", config.linkedAccountUuid());
         root.put("linkedAccountName", config.linkedAccountName());
         root.put("remoteHeads", config.remoteHeads());
+        root.put("autoApplyRemote", config.autoApplyRemote());
+        root.put("lastSyncedGlobalSettings", config.lastSyncedGlobalSettings());
+        root.put("queuedLaunchSettings", config.queuedLaunchSettings());
 
         AtomicFileWriter.writeString(configFile, MiniJson.stringify(root));
+    }
+
+    private static Map<String, String> readStringMap(Object raw) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (raw instanceof Map<?, ?> map) {
+            for (Map.Entry<?, ?> e : map.entrySet()) {
+                out.put(String.valueOf(e.getKey()), String.valueOf(e.getValue()));
+            }
+        }
+        return out;
     }
 
     private static boolean hasLegacySecrets(Map<String, Object> root) {

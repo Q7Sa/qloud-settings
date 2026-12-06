@@ -17,6 +17,7 @@ import net.q7sa.qloudsettings.core.registry.ApplyMode;
 import net.q7sa.qloudsettings.core.registry.KeyRegistry;
 import net.q7sa.qloudsettings.core.registry.ScopeOverrides;
 import net.q7sa.qloudsettings.core.registry.SettingScope;
+import net.q7sa.qloudsettings.core.sync.PassiveSyncPlanner;
 import net.q7sa.qloudsettings.core.storage.AtomicFileWriter;
 import net.q7sa.qloudsettings.core.storage.ClientConfig;
 import net.q7sa.qloudsettings.core.storage.ClientConfigStore;
@@ -47,6 +48,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 /**
  * Coordinates local profiles, automatic backups, Golden/Silver/Dirt mod scanning,
@@ -55,6 +62,10 @@ import java.util.concurrent.CompletableFuture;
  */
 public final class QloudService {
     private static final Logger LOGGER = LoggerFactory.getLogger("qloudsettings");
+
+    public static final String DEFAULT_PROFILE_ID = "default";
+    public static final String DEFAULT_PROFILE_NAME = "My Settings";
+    private static final long AUTO_UPLOAD_DEBOUNCE_MS = 2_000L;
 
     private final Path gameDir;
     private final KeyRegistry keyRegistry;
@@ -65,12 +76,18 @@ public final class QloudService {
     private final LocalBackupStore backupStore;
     private final OfflineSyncQueue syncQueue;
     private final SyncEngine syncEngine;
+    private final ScheduledExecutorService autoSaveScheduler;
+    private final Set<String> localPushedSnapshotIds = ConcurrentHashMap.newKeySet();
 
     private ClientConfig config;
     private DeviceSecrets secrets;
     private QloudApiClient.SseHandle sseHandle;
+    private ScheduledFuture<?> pendingAutoUpload;
     private volatile String lastEtag;
     private volatile LocalProfile pendingRemoteUpdate;
+    private volatile boolean applyingRemoteSettings;
+    private volatile LocalBackupStore.BackupEntry lastAutoSyncBackup;
+    private volatile Consumer<String> passiveToastCallback;
 
     public record LinkOutcome(boolean pendingApproval, String recoveryKey, String fingerprint) {
     }
@@ -89,6 +106,11 @@ public final class QloudService {
         this.backupStore = LocalBackupStore.forGameDir(gameDir);
         this.syncQueue = OfflineSyncQueue.forGameDir(gameDir);
         this.syncEngine = new SyncEngine(syncQueue);
+        this.autoSaveScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "qloud-autosave");
+            t.setDaemon(true);
+            return t;
+        });
 
         this.config = configStore.loadAndMigrateSecrets(secretStore);
         SecretStore legacyPathStore = SecretStore.forGameDir(gameDir);
@@ -164,6 +186,14 @@ public final class QloudService {
         this.pendingRemoteUpdate = null;
     }
 
+    public boolean hasUndoableAutoSync() {
+        return lastAutoSyncBackup != null;
+    }
+
+    public void setPassiveToastCallback(Consumer<String> callback) {
+        this.passiveToastCallback = callback;
+    }
+
     public String currentDeviceFingerprint() {
         if (secrets.deviceX25519PublicBase64() == null || secrets.deviceX25519PublicBase64().isBlank()) {
             return "not-generated";
@@ -184,21 +214,256 @@ public final class QloudService {
                 secrets.deviceToken(),
                 evt -> {
                     if ("profile.updated".equals(evt.type())) {
-                        if (config.deviceId() != null && config.deviceId().equals(evt.sourceDeviceId())) {
+                        String knownHead = evt.profileId() != null ? config.remoteHeads().get(evt.profileId()) : null;
+                        if (evt.snapshotId() != null && (localPushedSnapshotIds.contains(evt.snapshotId())
+                                || evt.snapshotId().equals(knownHead))) {
                             return;
                         }
-                        pullCloudProfilesAsync().thenAccept(outcome -> {
-                            if (!outcome.updatedProfiles().isEmpty()) {
-                                pendingRemoteUpdate = outcome.updatedProfiles().get(0);
-                                if (onRemoteProfileUpdated != null) {
-                                    onRemoteProfileUpdated.run();
-                                }
-                            }
-                        });
+                        pullAndHandleUpdates(false, onRemoteProfileUpdated);
                     }
                 },
                 err -> LOGGER.debug("SSE background status: {}", err.getMessage())
         );
+    }
+
+    /**
+     * Runs once at client launch before the TitleScreen opens:
+     * 1) applies any reload/restart keys queued mid-game during the previous session,
+     * 2) pulls remote updates in startup phase (allowing reload/restart keys immediately).
+     */
+    public void runStartupSync(Runnable onAskApprovalToast) {
+        try {
+            Map<String, String> queued = config.queuedLaunchSettings();
+            if (!queued.isEmpty()) {
+                OptionsDocument current = readCurrentOptions();
+                ScopeOverrides overrides = ScopeOverrides.of(config.scopeOverrides());
+                PassiveSyncPlanner.PlanResult plan = PassiveSyncPlanner.planRemoteApply(
+                        current, queued, keyRegistry, overrides, true
+                );
+                if (!plan.applyNow().isEmpty()) {
+                    applyPlannedChanges(current, plan.applyNow(), plan.nextSyncedGlobal(), "Before applying queued launch settings");
+                    notifyPassiveToast("Synced " + plan.applyNow().size() + " queued setting"
+                            + (plan.applyNow().size() == 1 ? "" : "s") + " · press K to undo");
+                }
+                updateConfig(config.withQueuedLaunchSettings(Map.of()));
+            }
+        } catch (IOException e) {
+            LOGGER.warn("Failed to apply queued launch settings", e);
+        }
+
+        if (config.isTrusted()) {
+            lastEtag = null;
+            CompletableFuture.runAsync(() -> pullAndHandleUpdates(true, onAskApprovalToast));
+        }
+    }
+
+    /**
+     * Hooked from {@code OptionsMixin} after {@code Options#save} writes {@code options.txt}.
+     * Ignores writes triggered by Qloud itself and checks the last-synced global snapshot to prevent echo loops.
+     */
+    public void onGameOptionsSaved() {
+        if (applyingRemoteSettings || !config.isTrusted()) {
+            return;
+        }
+        synchronized (this) {
+            if (pendingAutoUpload != null) {
+                pendingAutoUpload.cancel(false);
+            }
+            pendingAutoUpload = autoSaveScheduler.schedule(
+                    this::autoUploadIfEdited,
+                    AUTO_UPLOAD_DEBOUNCE_MS,
+                    TimeUnit.MILLISECONDS
+            );
+        }
+    }
+
+    private void autoUploadIfEdited() {
+        try {
+            reloadState();
+            if (applyingRemoteSettings || !config.isTrusted()) {
+                return;
+            }
+            OptionsDocument current = readCurrentOptions();
+            ScopeOverrides overrides = ScopeOverrides.of(config.scopeOverrides());
+            if (!PassiveSyncPlanner.shouldAutoUpload(current, config.lastSyncedGlobalSettings(), keyRegistry, overrides)) {
+                return;
+            }
+            String profileId = (config.activeProfileId() != null && !config.activeProfileId().isBlank())
+                    ? config.activeProfileId()
+                    : DEFAULT_PROFILE_ID;
+            String profileName = profileStore.getProfile(profileId)
+                    .map(LocalProfile::name)
+                    .orElse(DEFAULT_PROFILE_NAME);
+
+            LocalProfile saved = captureSnapshotInternal(profileId, profileName, "Passive cloud sync", "Auto-saved from Minecraft Options");
+            SyncEngine.PushOutcome outcome = syncEngine.pushOrQueue(
+                    config, secrets, configStore, secretStore, profileStore, keyRegistry, saved
+            );
+            reloadState();
+            if (outcome.synced() && outcome.headSnapshotId() != null) {
+                localPushedSnapshotIds.add(outcome.headSnapshotId());
+                Map<String, String> globalNow = PassiveSyncPlanner.extractGlobalSettings(current, keyRegistry, overrides);
+                updateConfig(config.withLastSyncedGlobalSettings(globalNow).withActiveProfileId(saved.id()));
+            }
+        } catch (Exception e) {
+            LOGGER.debug("Passive auto-upload skipped/queued: {}", e.getMessage());
+        }
+    }
+
+    private void pullAndHandleUpdates(boolean startupPhase, Runnable onAskApprovalToast) {
+        try {
+            SyncEngine.PullOutcome outcome = syncEngine.pullUpdates(
+                    config, secrets, configStore, secretStore, profileStore, keyRegistry, lastEtag
+            );
+            if (outcome.etag() != null) {
+                lastEtag = outcome.etag();
+            }
+            reloadState();
+            if (outcome.updatedProfiles().isEmpty()) {
+                return;
+            }
+            LocalProfile target = selectTargetProfile(outcome.updatedProfiles());
+            if (!config.autoApplyRemote()) {
+                pendingRemoteUpdate = target;
+                if (onAskApprovalToast != null) {
+                    onAskApprovalToast.run();
+                }
+                return;
+            }
+            applyIncomingPassiveUpdate(target, startupPhase);
+        } catch (Exception e) {
+            LOGGER.debug("Passive pull check failed: {}", e.getMessage());
+        }
+    }
+
+    private LocalProfile selectTargetProfile(List<LocalProfile> updated) {
+        String activeId = config.activeProfileId();
+        if (activeId != null && !activeId.isBlank()) {
+            for (LocalProfile p : updated) {
+                if (p.id().equals(activeId)) {
+                    return p;
+                }
+            }
+        }
+        for (LocalProfile p : updated) {
+            if (DEFAULT_PROFILE_ID.equals(p.id())) {
+                return p;
+            }
+        }
+        return updated.get(0);
+    }
+
+    private synchronized void applyIncomingPassiveUpdate(LocalProfile remoteProfile, boolean startupPhase) throws IOException {
+        OptionsDocument current = readCurrentOptions();
+        ScopeOverrides overrides = ScopeOverrides.of(config.scopeOverrides());
+        PassiveSyncPlanner.PlanResult plan = PassiveSyncPlanner.planRemoteApply(
+                current, remoteProfile.settings(), keyRegistry, overrides, startupPhase
+        );
+
+        if (plan.applyNow().isEmpty() && plan.deferToNextLaunch().isEmpty()) {
+            if (!plan.nextSyncedGlobal().equals(config.lastSyncedGlobalSettings())) {
+                updateConfig(config.withLastSyncedGlobalSettings(plan.nextSyncedGlobal()).withActiveProfileId(remoteProfile.id()));
+            }
+            return;
+        }
+
+        if (!plan.applyNow().isEmpty()) {
+            applyPlannedChanges(current, plan.applyNow(), plan.nextSyncedGlobal(), "Auto-sync before applying " + remoteProfile.name());
+        } else {
+            updateConfig(config.withLastSyncedGlobalSettings(plan.nextSyncedGlobal()));
+        }
+
+        if (!plan.deferToNextLaunch().isEmpty()) {
+            Map<String, String> mergedQueue = new LinkedHashMap<>(config.queuedLaunchSettings());
+            mergedQueue.putAll(plan.deferToNextLaunch());
+            updateConfig(config.withQueuedLaunchSettings(mergedQueue));
+        }
+
+        if (!remoteProfile.id().equals(config.activeProfileId())) {
+            updateConfig(config.withActiveProfileId(remoteProfile.id()));
+        }
+
+        int nowCount = plan.applyNow().size();
+        int deferredCount = plan.deferToNextLaunch().size();
+        if (nowCount > 0) {
+            String msg = "Synced " + nowCount + " setting" + (nowCount == 1 ? "" : "s") + " · press K to undo";
+            if (deferredCount > 0) {
+                msg += " (+" + deferredCount + " on next launch)";
+            }
+            notifyPassiveToast(msg);
+        } else {
+            notifyPassiveToast("Queued " + deferredCount + " setting" + (deferredCount == 1 ? "" : "s") + " for next launch");
+        }
+    }
+
+    private void applyPlannedChanges(
+            OptionsDocument current,
+            Map<String, String> changesToApply,
+            Map<String, String> nextSyncedGlobal,
+            String backupReason
+    ) throws IOException {
+        lastAutoSyncBackup = backupStore.createBackup(backupReason, OptionsWriter.writeToString(current), Map.of());
+        OptionsDocument updated = current;
+        for (Map.Entry<String, String> e : changesToApply.entrySet()) {
+            updated = updated.withSetting(e.getKey(), e.getValue());
+        }
+        applyingRemoteSettings = true;
+        try {
+            AtomicFileWriter.writeBytes(McCompat.getOptionsFile(), OptionsWriter.writeToBytes(updated));
+            McCompat.reloadOptionsLive(false);
+        } finally {
+            applyingRemoteSettings = false;
+        }
+        updateConfig(config.withLastSyncedGlobalSettings(nextSyncedGlobal));
+    }
+
+    public synchronized boolean undoLastAutoSync() throws IOException {
+        LocalBackupStore.BackupEntry entry = lastAutoSyncBackup;
+        if (entry == null) {
+            return false;
+        }
+        applyingRemoteSettings = true;
+        try {
+            AtomicFileWriter.writeString(McCompat.getOptionsFile(), entry.optionsTxt());
+            McCompat.reloadOptionsLive(false);
+        } finally {
+            applyingRemoteSettings = false;
+        }
+        lastAutoSyncBackup = null;
+
+        OptionsDocument restored = readCurrentOptions();
+        ScopeOverrides overrides = ScopeOverrides.of(config.scopeOverrides());
+        Map<String, String> globalNow = PassiveSyncPlanner.extractGlobalSettings(restored, keyRegistry, overrides);
+        updateConfig(config.withLastSyncedGlobalSettings(globalNow));
+
+        if (config.isTrusted()) {
+            String profileId = (config.activeProfileId() != null && !config.activeProfileId().isBlank())
+                    ? config.activeProfileId()
+                    : DEFAULT_PROFILE_ID;
+            String profileName = profileStore.getProfile(profileId).map(LocalProfile::name).orElse(DEFAULT_PROFILE_NAME);
+            LocalProfile saved = captureSnapshotInternal(profileId, profileName, "Passive cloud sync", "Undid auto-sync");
+            syncEngine.scheduleProfilePush(
+                    configStore, secretStore, profileStore, keyRegistry, saved,
+                    outcome -> {
+                        if (outcome.headSnapshotId() != null) {
+                            localPushedSnapshotIds.add(outcome.headSnapshotId());
+                        }
+                        try {
+                            reloadState();
+                        } catch (IOException ignored) {
+                        }
+                    },
+                    err -> LOGGER.warn("Offline queued undo push: {}", err)
+            );
+        }
+        return true;
+    }
+
+    private void notifyPassiveToast(String message) {
+        Consumer<String> cb = passiveToastCallback;
+        if (cb != null) {
+            cb.accept(message);
+        }
     }
 
     public OptionsDocument readCurrentOptions() throws IOException {
@@ -227,6 +492,41 @@ public final class QloudService {
     }
 
     public LocalProfile saveCurrentAsProfile(String name, String description) throws IOException {
+        LocalProfile saved = captureSnapshotInternal(null, name, description, "Saved from game");
+        OptionsDocument current = readCurrentOptions();
+        Map<String, String> globalNow = PassiveSyncPlanner.extractGlobalSettings(
+                current, keyRegistry, ScopeOverrides.of(config.scopeOverrides())
+        );
+        updateConfig(config.withActiveProfileId(saved.id()).withLastSyncedGlobalSettings(globalNow));
+
+        if (config.isTrusted()) {
+            syncEngine.scheduleProfilePush(
+                    configStore,
+                    secretStore,
+                    profileStore,
+                    keyRegistry,
+                    saved,
+                    outcome -> {
+                        if (outcome.headSnapshotId() != null) {
+                            localPushedSnapshotIds.add(outcome.headSnapshotId());
+                        }
+                        try {
+                            reloadState();
+                        } catch (IOException ignored) {
+                        }
+                    },
+                    err -> LOGGER.warn("Offline queued sync for {}: {}", saved.name(), err)
+            );
+        }
+        return saved;
+    }
+
+    private LocalProfile captureSnapshotInternal(
+            String idOrNull,
+            String name,
+            String description,
+            String summary
+    ) throws IOException {
         OptionsDocument current = readCurrentOptions();
         int dataVersion = current.dataVersion().orElse(0);
 
@@ -265,8 +565,8 @@ public final class QloudService {
             }
         }
 
-        LocalProfile saved = profileStore.saveSnapshot(
-                null,
+        return profileStore.saveSnapshot(
+                idOrNull,
                 name,
                 description,
                 dataVersion,
@@ -274,27 +574,8 @@ public final class QloudService {
                 config.scopeOverrides(),
                 modConfigs,
                 modVersions,
-                "Saved from game"
+                summary
         );
-        updateConfig(config.withActiveProfileId(saved.id()));
-
-        if (config.isTrusted()) {
-            syncEngine.scheduleProfilePush(
-                    configStore,
-                    secretStore,
-                    profileStore,
-                    keyRegistry,
-                    saved,
-                    outcome -> {
-                        try {
-                            reloadState();
-                        } catch (IOException ignored) {
-                        }
-                    },
-                    err -> LOGGER.warn("Offline queued sync for {}: {}", saved.name(), err)
-            );
-        }
-        return saved;
     }
 
     public List<SettingChange> previewApply(LocalProfile profile) throws IOException {
@@ -373,8 +654,17 @@ public final class QloudService {
         if (pendingRemoteUpdate != null && pendingRemoteUpdate.id().equals(profile.id())) {
             pendingRemoteUpdate = null;
         }
-        updateConfig(config.withActiveProfileId(profile.id()));
-        McCompat.reloadOptionsLive(needsReload);
+        OptionsDocument syncedDoc = readCurrentOptions();
+        Map<String, String> globalNow = PassiveSyncPlanner.extractGlobalSettings(
+                syncedDoc, keyRegistry, ScopeOverrides.of(config.scopeOverrides())
+        );
+        updateConfig(config.withActiveProfileId(profile.id()).withLastSyncedGlobalSettings(globalNow));
+        applyingRemoteSettings = true;
+        try {
+            McCompat.reloadOptionsLive(needsReload);
+        } finally {
+            applyingRemoteSettings = false;
+        }
         return new ApplyOutcome(count, needsReload, needsRestart, List.copyOf(warnings));
     }
 
@@ -704,6 +994,7 @@ public final class QloudService {
         if (sseHandle != null) {
             sseHandle.close();
         }
+        autoSaveScheduler.shutdownNow();
         syncEngine.shutdown();
     }
 }

@@ -19,6 +19,9 @@
       "net.q7sa.qloudsettings.QloudSettingsClient"
     ]
   },
+  "mixins": [
+    "qloudsettings.mixins.json"
+  ],
   "depends": {
     "fabricloader": ">=${loader_version}",
     "fabric-api": "*",

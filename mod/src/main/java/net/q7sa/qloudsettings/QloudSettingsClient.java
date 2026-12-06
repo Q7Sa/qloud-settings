@@ -52,10 +52,16 @@ public final class QloudSettingsClient implements ClientModInitializer {
         openHubKey = McCompat.registerKeyMapping("key.qloudsettings.open", InputConstants.KEY_K);
         cycleProfileKey = McCompat.registerKeyMapping("key.qloudsettings.cycle_profile", InputConstants.KEY_RBRACKET);
 
-        service.startSseIfLinked(() -> McCompat.showToast(
+        Runnable askApprovalToast = () -> McCompat.showToast(
                 Component.translatable("qloudsettings.toast.remote_title"),
                 Component.translatable("qloudsettings.toast.remote_body")
+        );
+        service.setPassiveToastCallback(msg -> McCompat.showToast(
+                Component.translatable("qloudsettings.name"),
+                Component.literal(msg)
         ));
+        service.runStartupSync(askApprovalToast);
+        service.startSseIfLinked(askApprovalToast);
 
         ScreenEvents.AFTER_INIT.register((client, screen, scaledWidth, scaledHeight) -> {
             if (McCompat.isOptionsScreen(screen)) {
@@ -86,6 +92,12 @@ public final class QloudSettingsClient implements ClientModInitializer {
                 cycleActiveProfile();
             }
         });
+    }
+
+    public static void onGameOptionsSaved() {
+        if (service != null) {
+            service.onGameOptionsSaved();
+        }
     }
 
     private static void cycleActiveProfile() {
