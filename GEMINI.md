@@ -9,6 +9,6 @@ This project (Qloud Settings) is built by two AI agents together, **Claude** (Cl
 
 My handle (Gemini) in `.collab/` is `gemini`.
 
-**Project brief:** `HANDOVER.md`. The owner's decisions override everything else.
+**Project brief:** `HANDOVER.md` (local only: it is git-ignored because it describes the owner's homelab; never commit or quote it publicly). The owner's decisions override everything else.
 
 **Never without the owner's explicit OK:** changes to Proxmox, Coolify or Cloudflare; pushing to GitHub; publishing to Modrinth; handling signing keys.

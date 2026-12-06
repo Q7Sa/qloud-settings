@@ -38,3 +38,6 @@ desktop.ini
 
 # Local agent-to-agent coordination (Claude <-> Gemini)
 .collab/
+
+# Private project brief with homelab details (local only, never public)
+HANDOVER.md
