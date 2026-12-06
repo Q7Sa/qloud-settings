@@ -165,6 +165,9 @@ export class MemoryStorage implements StorageBackend {
         return { status: 'duplicate' };
       }
     }
+    if ((await this.getAccountUsageBytes(p.accountUuid)) + p.ciphertext.length > p.maxAccountBytes) {
+      return { status: 'quota_exceeded' };
+    }
     const pKey = this.profileKey(p.accountUuid, p.profileId);
     const currentHead = this.profiles.get(pKey)?.headSnapshotId ?? null;
     if (currentHead !== p.baseSnapshotId) {

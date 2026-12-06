@@ -200,8 +200,8 @@ export class PostgresStorage implements StorageBackend {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
-      // Serialise writers per profile; also covers the first write to a new profile.
-      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`${p.accountUuid}:${p.profileId}`]);
+      // Serialise writers per account (covers new profiles and makes the quota check race-free).
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`qloud-account:${p.accountUuid}`]);
 
       const dup = await client.query('SELECT 1 FROM snapshots WHERE account_uuid = $1 AND snapshot_id = $2', [
         p.accountUuid,
@@ -210,6 +210,15 @@ export class PostgresStorage implements StorageBackend {
       if (dup.rows[0]) {
         await client.query('ROLLBACK');
         return { status: 'duplicate' };
+      }
+
+      const usage = await client.query(
+        'SELECT COALESCE(SUM(byte_size), 0)::bigint AS total FROM snapshots WHERE account_uuid = $1',
+        [p.accountUuid]
+      );
+      if (Number(usage.rows[0].total) + p.ciphertext.length > p.maxAccountBytes) {
+        await client.query('ROLLBACK');
+        return { status: 'quota_exceeded' };
       }
 
       const head = await client.query('SELECT head_snapshot_id FROM profiles WHERE account_uuid = $1 AND profile_id = $2', [

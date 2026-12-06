@@ -82,12 +82,15 @@ export interface PutSnapshotParams {
   ciphertext: Buffer;
   sourceDeviceId: string;
   maxSnapshotsPerProfile: number;
+  /** Checked inside the write transaction so concurrent uploads can't overshoot it. */
+  maxAccountBytes: number;
 }
 
 export type PutSnapshotResult =
   | { status: 'ok'; snapshot: SnapshotMeta; profile: ProfileRecord }
   | { status: 'conflict'; currentHeadSnapshotId: string | null }
-  | { status: 'duplicate' };
+  | { status: 'duplicate' }
+  | { status: 'quota_exceeded' };
 
 export interface StorageBackend {
   ping(): Promise<void>;

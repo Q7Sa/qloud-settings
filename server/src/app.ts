@@ -415,9 +415,11 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       nonceB64: body.nonceB64,
       ciphertext,
       sourceDeviceId: req.auth!.deviceId,
-      maxSnapshotsPerProfile: config.maxSnapshotsPerProfile
+      maxSnapshotsPerProfile: config.maxSnapshotsPerProfile,
+      maxAccountBytes: config.quotaMaxAccountBytes
     });
 
+    if (result.status === 'quota_exceeded') return fail(reply, 413, 'quota_exceeded', 'Account storage quota exceeded');
     if (result.status === 'duplicate') return fail(reply, 409, 'duplicate_snapshot', 'snapshotId already exists');
     if (result.status === 'conflict') {
       return fail(reply, 409, 'conflict', 'Base snapshot is not the current head', {

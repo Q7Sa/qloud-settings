@@ -360,6 +360,21 @@ describe('snapshots', () => {
     expect(await storage.getAccountUsageBytes(accountUuid)).toBe(listed);
   });
 
+  it('enforces the account quota inside the write, even across profiles', async () => {
+    const rnd = () => Buffer.from(crypto.getRandomValues(new Uint8Array(96))).toString('hex');
+    // Measure one snapshot's ciphertext size, then allow room for exactly two.
+    const probe = await encryptItem(generateVaultKey(), 'profile:p', 'aad', new TextEncoder().encode(rnd()));
+    const size = Buffer.from(probe.ciphertextB64, 'base64').length;
+    const { app } = await createTestApp({ quotaMaxAccountBytes: Math.floor(size * 2.5) });
+    const dev = await firstDevice(app);
+    expect((await putSnapshot(app, dev.deviceToken, dev.vaultKey, 'one', null, rnd())).res.statusCode).toBe(200);
+    const [b, c] = await Promise.all([
+      putSnapshot(app, dev.deviceToken, dev.vaultKey, 'two', null, rnd()),
+      putSnapshot(app, dev.deviceToken, dev.vaultKey, 'three', null, rnd())
+    ]);
+    expect([b.res.statusCode, c.res.statusCode].sort()).toEqual([200, 413]);
+  });
+
   it('enforces the per-snapshot size limit', async () => {
     const { app } = await createTestApp({ quotaMaxBlobBytes: 1024 });
     const dev = await firstDevice(app);
