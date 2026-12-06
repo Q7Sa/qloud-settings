@@ -41,7 +41,7 @@
     "japaneseGlyphVariants": { "scope": "global", "type": "boolean", "applyMode": "resource_reload" },
     "discrete_mouse_scroll": { "scope": "global", "type": "boolean", "applyMode": "live" },
     "invertYMouse": { "scope": "global", "type": "boolean", "applyMode": "live" },
-    "invertMouseX": { "scope": "global", "type": "boolean", "applyMode": "live" },
+    "invertXMouse": { "scope": "global", "type": "boolean", "applyMode": "live", "aliases": ["invertMouseX"] },
     "realmsNotifications": { "scope": "never_sync", "type": "boolean", "applyMode": "live" },
     "reducedDebugInfo": { "scope": "global", "type": "boolean", "applyMode": "live" },
     "showSubtitles": { "scope": "global", "type": "boolean", "applyMode": "live" },
@@ -167,6 +167,26 @@
     "improvedTransparency": { "scope": "per_device", "type": "boolean", "applyMode": "resource_reload" },
     "weatherRadius": { "scope": "per_device", "type": "integer", "min": 3, "max": 10, "applyMode": "live" },
     "maxAnisotropyBit": { "scope": "per_device", "type": "integer", "min": 0, "max": 4, "applyMode": "resource_reload" },
-    "textureFiltering": { "scope": "per_device", "type": "integer", "min": 0, "max": 2, "applyMode": "resource_reload" }
+    "textureFiltering": { "scope": "per_device", "type": "integer", "min": 0, "max": 2, "applyMode": "resource_reload" },
+    "preferredGraphicsBackend": { "scope": "per_device", "type": "string", "applyMode": "restart_required" },
+    "graphicsPreset": {
+      "scope": "per_device",
+      "type": "enum",
+      "allowedValues": ["fast", "fancy", "fabulous", "custom", "FAST", "FANCY", "FABULOUS", "CUSTOM"],
+      "applyMode": "resource_reload"
+    },
+    "exclusiveFullscreen": { "scope": "per_device", "type": "boolean", "applyMode": "live" },
+    "operatorItemsTab": { "scope": "global", "type": "boolean", "applyMode": "live" },
+    "sprintWindow": { "scope": "global", "type": "integer", "min": 0, "max": 20, "applyMode": "live" },
+    "inGameNotification": { "scope": "global", "type": "boolean", "applyMode": "live" },
+    "sharePresence": { "scope": "global", "type": "string", "applyMode": "live" },
+    "saveChatDrafts": { "scope": "global", "type": "boolean", "applyMode": "live" },
+    "startedCleanly": { "scope": "never_sync", "type": "boolean", "applyMode": "never_apply" },
+    "musicToast": {
+      "scope": "global",
+      "type": "enum",
+      "allowedValues": ["never", "pause", "pause_and_toast", "always", "NEVER", "PAUSE", "PAUSE_AND_TOAST", "ALWAYS"],
+      "applyMode": "live"
+    }
   }
 }

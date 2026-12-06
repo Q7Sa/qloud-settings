@@ -199,15 +199,31 @@ public final class KeyRegistry {
                     : ValidationResult.error("Expected boolean (true/false) for " + key + ", got: " + rawValue);
             case INTEGER -> validateInteger(key, rawValue, def);
             case DOUBLE -> validateDouble(key, rawValue, def);
-            case ENUM -> (!def.allowedValues().isEmpty() && !def.allowedValues().contains(rawValue))
-                    ? ValidationResult.error("Value '" + rawValue + "' not in allowed values for " + key)
-                    : ValidationResult.ok();
+            case ENUM -> validateEnum(key, rawValue, def);
             case JSON_ARRAY -> validateJsonArray(key, rawValue);
             case KEYBIND -> (rawValue.isEmpty() || rawValue.length() > MAX_KEYBIND_LENGTH)
                     ? ValidationResult.error("Invalid keybind length for " + key)
                     : ValidationResult.ok();
             case STRING -> ValidationResult.ok();
         };
+    }
+
+    public static String stripOuterQuotes(String rawValue) {
+        if (rawValue != null && rawValue.length() >= 2 && rawValue.startsWith("\"") && rawValue.endsWith("\"")) {
+            return rawValue.substring(1, rawValue.length() - 1);
+        }
+        return rawValue;
+    }
+
+    private static ValidationResult validateEnum(String key, String rawValue, KeyDefinition def) {
+        if (def.allowedValues().isEmpty()) {
+            return ValidationResult.ok();
+        }
+        String comparable = stripOuterQuotes(rawValue);
+        if (!def.allowedValues().contains(comparable)) {
+            return ValidationResult.error("Value '" + rawValue + "' not in allowed values for " + key);
+        }
+        return ValidationResult.ok();
     }
 
     private static ValidationResult validateInteger(String key, String rawValue, KeyDefinition def) {

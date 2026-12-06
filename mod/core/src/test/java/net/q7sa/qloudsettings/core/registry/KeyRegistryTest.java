@@ -2,6 +2,7 @@ package net.q7sa.qloudsettings.core.registry;
 
 import net.q7sa.qloudsettings.core.options.OptionsDocument;
 import net.q7sa.qloudsettings.core.options.OptionsParser;
+import net.q7sa.qloudsettings.core.options.OptionsWriter;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -71,5 +72,34 @@ class KeyRegistryTest {
         assertTrue(registry.validate("mainHand", "left").valid());
         assertTrue(registry.validate("resourcePacks", "[\"vanilla\",\"file/my:pack.zip\"]").valid());
         assertTrue(registry.validate("key_key.example.mod_action", "key.keyboard.v").valid());
+    }
+
+    @Test
+    void validatesQuoted26xEnumValuesAndPreservesRawQuotesOnRoundTrip() throws IOException {
+        KeyRegistry registry = KeyRegistry.loadDefault();
+
+        assertTrue(registry.validate("inactivityFpsLimit", "\"afk\"").valid());
+        assertTrue(registry.validate("renderClouds", "\"true\"").valid());
+        assertTrue(registry.validate("mainHand", "\"right\"").valid());
+        assertTrue(registry.validate("musicFrequency", "\"DEFAULT\"").valid());
+        assertTrue(registry.validate("musicToast", "\"never\"").valid());
+        assertTrue(registry.validate("graphicsPreset", "\"fancy\"").valid());
+
+        // Malformed / unclosed quotes or disallowed quoted values still rejected
+        assertFalse(registry.validate("inactivityFpsLimit", "\"afk").valid());
+        assertFalse(registry.validate("mainHand", "right\"").valid());
+        assertFalse(registry.validate("mainHand", "\"middle\"").valid());
+        assertFalse(registry.validate("renderClouds", "\"\"").valid());
+
+        // Alias resolution between real 26.2 invertXMouse and legacy invertMouseX
+        assertEquals(SettingScope.GLOBAL, registry.effectiveScope("invertXMouse", ScopeOverrides.empty()));
+        assertEquals(SettingScope.GLOBAL, registry.effectiveScope("invertMouseX", ScopeOverrides.empty()));
+        assertEquals("invertXMouse", registry.canonicalKey("invertMouseX"));
+
+        // Parser + writer preserve exact quoted representation byte-for-byte
+        String raw = "inactivityFpsLimit:\"afk\"\nrenderClouds:\"true\"\nmainHand:\"right\"\n";
+        OptionsDocument doc = OptionsParser.parse(raw);
+        assertEquals("\"afk\"", doc.get("inactivityFpsLimit").orElseThrow());
+        assertEquals(raw, OptionsWriter.writeToString(doc));
     }
 }

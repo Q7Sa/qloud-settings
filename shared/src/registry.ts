@@ -65,6 +65,13 @@ export interface ValidationResult {
 export const MAX_VALUE_LENGTH = 8192;
 export const MAX_KEYBIND_LENGTH = 256;
 
+export function stripOuterQuotes(rawValue: string): string {
+  if (rawValue.length >= 2 && rawValue.startsWith('"') && rawValue.endsWith('"')) {
+    return rawValue.slice(1, -1);
+  }
+  return rawValue;
+}
+
 export class KeyRegistry {
   readonly schemaVersion: number;
   readonly prefixRules: PrefixRule[];
@@ -159,11 +166,15 @@ export class KeyRegistry {
         if (def.max !== undefined && n > def.max) return { valid: false, reason: `Above max for ${key}` };
         return { valid: true };
       }
-      case 'enum':
-        if (def.allowedValues && def.allowedValues.length > 0 && !def.allowedValues.includes(rawValue)) {
-          return { valid: false, reason: `Invalid enum value for ${key}` };
+      case 'enum': {
+        if (def.allowedValues && def.allowedValues.length > 0) {
+          const comparable = stripOuterQuotes(rawValue);
+          if (!def.allowedValues.includes(comparable)) {
+            return { valid: false, reason: `Invalid enum value for ${key}` };
+          }
         }
         return { valid: true };
+      }
       case 'json_array':
         try {
           const parsed = JSON.parse(rawValue);

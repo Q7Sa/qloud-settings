@@ -45,6 +45,18 @@ describe('options.txt lossless parser and registry', () => {
     expect(registry.validate('renderDistance', '9999').valid).toBe(false);
     expect(registry.validate('fov', 'NaN').valid).toBe(false);
     expect(registry.validate('lang', 'en_us\nevil:true').valid).toBe(false);
+
+    // 26.x quoted enum values validate when stripped and round-trip verbatim
+    expect(registry.validate('inactivityFpsLimit', '"afk"').valid).toBe(true);
+    expect(registry.validate('renderClouds', '"true"').valid).toBe(true);
+    expect(registry.validate('mainHand', '"right"').valid).toBe(true);
+    expect(registry.validate('musicFrequency', '"DEFAULT"').valid).toBe(true);
+    expect(registry.validate('inactivityFpsLimit', '"afk').valid).toBe(false);
+    expect(registry.validate('mainHand', '"middle"').valid).toBe(false);
+
+    const quotedRaw = 'inactivityFpsLimit:"afk"\nrenderClouds:"true"\nmainHand:"right"\n';
+    expect(writeOptions(parseOptions(quotedRaw))).toBe(quotedRaw);
+
     expect(knownModsData.mods.sodium.tier).toBe('golden');
     expect(knownModsData.mods.kubejs.tier).toBe('dirt');
   });
