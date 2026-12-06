@@ -65,6 +65,7 @@ tasks.register<JavaExec>("diffRegistry") {
         File(optionsDir, "1.21.1.txt").absolutePath,
         File(optionsDir, "1.21.11.txt").absolutePath,
         File(optionsDir, "26.1.2.txt").absolutePath,
+        File(optionsDir, "26.2.txt").absolutePath,
         File(optionsDir, "26.3.txt").absolutePath,
         "--strict-unknown",
         "--compare",

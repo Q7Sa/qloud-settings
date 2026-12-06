@@ -34,7 +34,7 @@ describe('options.txt lossless parser and registry', () => {
   });
 
   it('validates all version fixtures cleanly and rejects adversarial values', () => {
-    for (const file of ['1.19.2.txt', '1.20.1.txt', '1.21.1.txt', '1.21.11.txt', '26.1.2.txt', '26.3.txt']) {
+    for (const file of ['1.19.2.txt', '1.20.1.txt', '1.21.1.txt', '1.21.11.txt', '26.1.2.txt', '26.2.txt', '26.3.txt']) {
       const doc = parseOptions(readFileSync(path.join(repoRoot, 'fixtures/options', file), 'utf8'));
       for (const [key, val] of Object.entries(doc.valuesByKey)) {
         const res = registry.validate(key, val);

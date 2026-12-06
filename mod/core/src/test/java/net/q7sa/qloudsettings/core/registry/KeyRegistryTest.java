@@ -25,7 +25,7 @@ class KeyRegistryTest {
         assertFalse(registry.keys().isEmpty());
 
         List<String> versionFixtures = List.of(
-                "1.19.2.txt", "1.20.1.txt", "1.21.1.txt", "1.21.11.txt", "26.1.2.txt", "26.3.txt"
+                "1.19.2.txt", "1.20.1.txt", "1.21.1.txt", "1.21.11.txt", "26.1.2.txt", "26.2.txt", "26.3.txt"
         );
         for (String name : versionFixtures) {
             Path file = fixturesDir().resolve("options").resolve(name);

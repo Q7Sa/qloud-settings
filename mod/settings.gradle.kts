@@ -35,6 +35,7 @@ stonecutter {
         node("1.21.1", unobfuscated = false)
         node("1.21.11", unobfuscated = false)
         node("26.1.2", unobfuscated = true)
+        node("26.2", unobfuscated = true)
         node("26.3", unobfuscated = true)
 
         vcsVersion = "26.3"

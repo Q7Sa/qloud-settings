@@ -49,7 +49,7 @@ public final class McCompat {
     }
 
     public static void setScreen(Screen screen) {
-        //? if <26.3 {
+        //? if <26.2 {
         /*Minecraft.getInstance().setScreen(screen);*/
         //?} else {
         Minecraft.getInstance().setScreenAndShow(screen);
@@ -121,7 +121,7 @@ public final class McCompat {
                     title,
                     body
             );*/
-            //?} elif <26.3 {
+            //?} elif <26.2 {
             /*SystemToast.addOrUpdate(
                     mc.getToastManager(),
                     SystemToast.SystemToastId.PERIODIC_NOTIFICATION,
