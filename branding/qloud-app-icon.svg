@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Qloud Settings">
+<title>Qloud Settings</title>
+<rect width="64" height="64" rx="14.7" fill="#3B6CF6"/>
+<g transform="translate(32 32) scale(0.68) translate(-31.2 -25.8)">
+<path transform="translate(17 -8) scale(0.72)" d="M8 30a22 22 0 1 0 44 0a22 22 0 1 0-44 0Z" fill="#6F93F2" stroke="#3B6CF6" stroke-width="4.17" paint-order="stroke"/>
+<path transform="translate(9 -3) scale(0.86)" d="M8 30a22 22 0 1 0 44 0a22 22 0 1 0-44 0Z" fill="#9DB8FF" stroke="#3B6CF6" stroke-width="3.49" paint-order="stroke"/>
+<path fill-rule="evenodd" d="M8 30a22 22 0 1 0 44 0a22 22 0 1 0-44 0Z M22.6 38.5h15a5.6 5.6 0 0 0 .7-11.15A7.8 7.8 0 0 0 23.2 25.6a6.5 6.5 0 0 0-.6 12.9Z" fill="#FFFFFF" stroke="#3B6CF6" stroke-width="3" paint-order="stroke"/>
+<path d="M41 41L50 50" stroke="#3B6CF6" stroke-width="14" stroke-linecap="round"/>
+<path d="M41 41L50 50" stroke="#0E1330" stroke-width="7.5" stroke-linecap="round"/>
+</g>
+</svg>

@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="1.2 -4.2 60 60" role="img" aria-label="Qloud Settings">
+<title>Qloud Settings</title>
+<defs>
+<mask id="gapBack" maskUnits="userSpaceOnUse" x="-10" y="-10" width="84" height="84">
+<rect x="-10" y="-10" width="84" height="84" fill="#fff"/>
+<path transform="translate(9 -3) scale(0.86)" d="M8 30a22 22 0 1 0 44 0a22 22 0 1 0-44 0Z" fill="#000" stroke="#000" stroke-width="6.98"/>
+<path d="M8 30a22 22 0 1 0 44 0a22 22 0 1 0-44 0Z" fill="#000" stroke="#000" stroke-width="6"/>
+</mask>
+<mask id="gapMid" maskUnits="userSpaceOnUse" x="-10" y="-10" width="84" height="84">
+<rect x="-10" y="-10" width="84" height="84" fill="#fff"/>
+<path d="M8 30a22 22 0 1 0 44 0a22 22 0 1 0-44 0Z" fill="#000" stroke="#000" stroke-width="6"/>
+</mask>
+<mask id="gapTail" maskUnits="userSpaceOnUse" x="-10" y="-10" width="84" height="84">
+<rect x="-10" y="-10" width="84" height="84" fill="#fff"/>
+<path d="M41 41L50 50" stroke="#000" stroke-width="14" stroke-linecap="round"/>
+</mask>
+</defs>
+<g mask="url(#gapBack)"><path transform="translate(17 -8) scale(0.72)" d="M8 30a22 22 0 1 0 44 0a22 22 0 1 0-44 0Z" fill="#C7D6FF"/></g>
+<g mask="url(#gapMid)"><path transform="translate(9 -3) scale(0.86)" d="M8 30a22 22 0 1 0 44 0a22 22 0 1 0-44 0Z" fill="#8BABFF"/></g>
+<path fill-rule="evenodd" d="M8 30a22 22 0 1 0 44 0a22 22 0 1 0-44 0Z M22.6 38.5h15a5.6 5.6 0 0 0 .7-11.15A7.8 7.8 0 0 0 23.2 25.6a6.5 6.5 0 0 0-.6 12.9Z" fill="#3B6CF6" mask="url(#gapTail)"/>
+<path d="M41 41L50 50" stroke="#0E1330" stroke-width="7.5" stroke-linecap="round"/>
+</svg>
