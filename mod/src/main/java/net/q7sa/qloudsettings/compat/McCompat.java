@@ -12,10 +12,28 @@ import net.minecraft.client.gui.components.toasts.SystemToast;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.q7sa.qloudsettings.core.mods.ModCompatibilityScanner;
+import org.lwjgl.system.MemoryStack;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+
+//? if <26.3 {
+/*import org.lwjgl.PointerBuffer;
+import org.lwjgl.util.tinyfd.TinyFileDialogs;*/
+//?} else {
+import org.lwjgl.sdl.SDLDialog;
+import org.lwjgl.sdl.SDLError;
+import org.lwjgl.sdl.SDL_DialogFileCallback;
+import org.lwjgl.sdl.SDL_DialogFileFilter;
+import org.lwjgl.system.MemoryUtil;
+
+import java.util.concurrent.atomic.AtomicReference;
+//?}
 
 //? if <=1.20.1 {
 /*import net.minecraft.client.gui.screens.OptionsScreen;*/
@@ -185,5 +203,100 @@ public final class McCompat {
     public static void copyToClipboard(String text) {
         Minecraft.getInstance().execute(() ->
                 Minecraft.getInstance().keyboardHandler.setClipboard(text == null ? "" : text));
+    }
+
+    /**
+     * Opens a native OS Save File dialog using TinyFileDialogs (&lt;26.3) or SDL3 file dialogs (&gt;=26.3).
+     * Never blocks the render thread while the user picks a destination.
+     */
+    public static CompletableFuture<Optional<Path>> showSaveFileDialogAsync(
+            String title,
+            Path defaultFile,
+            String filterPattern,
+            String filterDescription
+    ) {
+        String resolvedTitle = title != null ? title : "Save File";
+        String defaultPathStr = defaultFile != null
+                ? defaultFile.toAbsolutePath().normalize().toString()
+                : null;
+        //? if <26.3 {
+        /*return CompletableFuture.supplyAsync(() -> {
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                PointerBuffer filters = null;
+                if (filterPattern != null && !filterPattern.isBlank()) {
+                    filters = stack.mallocPointer(1);
+                    filters.put(stack.UTF8(filterPattern));
+                    filters.flip();
+                }
+                String selected = TinyFileDialogs.tinyfd_saveFileDialog(
+                        resolvedTitle,
+                        defaultPathStr,
+                        filters,
+                        filterDescription
+                );
+                if (selected == null || selected.isBlank()) {
+                    return Optional.empty();
+                }
+                return Optional.of(Path.of(selected));
+            } catch (Throwable t) {
+                throw new CompletionException(
+                        new IOException("Native save dialog is unavailable on this system; use Copy Recovery Key instead.", t)
+                );
+            }
+        });*/
+        //?} else {
+        CompletableFuture<Optional<Path>> future = new CompletableFuture<>();
+        Minecraft mc = Minecraft.getInstance();
+        mc.execute(() -> {
+            AtomicReference<SDL_DialogFileCallback> cbRef = new AtomicReference<>();
+            SDL_DialogFileCallback callback = SDL_DialogFileCallback.create((userdata, filelist, filter) -> {
+                try {
+                    if (filelist == 0L) {
+                        future.completeExceptionally(new IOException("Save dialog failed: " + SDLError.SDL_GetError()));
+                    } else {
+                        long first = MemoryUtil.memGetAddress(filelist);
+                        if (first == 0L) {
+                            future.complete(Optional.empty());
+                        } else {
+                            String chosen = MemoryUtil.memUTF8(first);
+                            future.complete(chosen.isBlank() ? Optional.empty() : Optional.of(Path.of(chosen)));
+                        }
+                    }
+                } catch (Throwable t) {
+                    future.completeExceptionally(t);
+                } finally {
+                    mc.execute(() -> {
+                        SDL_DialogFileCallback cb = cbRef.getAndSet(null);
+                        if (cb != null) {
+                            cb.free();
+                        }
+                    });
+                }
+            });
+            cbRef.set(callback);
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                SDL_DialogFileFilter.Buffer filters = null;
+                if (filterPattern != null && !filterPattern.isBlank()) {
+                    String sdlExt = filterPattern.startsWith("*.") ? filterPattern.substring(2) : filterPattern;
+                    filters = SDL_DialogFileFilter.calloc(1, stack);
+                    filters.get(0).set(
+                            stack.UTF8(filterDescription != null ? filterDescription : "Files"),
+                            stack.UTF8(sdlExt)
+                    );
+                }
+                long windowHandle = mc.getWindow().handle();
+                SDLDialog.SDL_ShowSaveFileDialog(callback, 0L, windowHandle, filters, defaultPathStr);
+            } catch (Throwable t) {
+                SDL_DialogFileCallback cb = cbRef.getAndSet(null);
+                if (cb != null) {
+                    cb.free();
+                }
+                future.completeExceptionally(
+                        new IOException("Native save dialog is unavailable on this system; use Copy Recovery Key instead.", t)
+                );
+            }
+        });
+        return future;
+        //?}
     }
 }

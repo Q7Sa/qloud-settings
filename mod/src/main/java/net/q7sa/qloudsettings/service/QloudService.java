@@ -54,6 +54,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.UnaryOperator;
 
 /**
  * Coordinates local profiles, automatic backups, Golden/Silver/Dirt mod scanning,
@@ -135,14 +136,13 @@ public final class QloudService {
                     .withFirstLaunchCompleted(true);
             this.configStore.save(this.config);
         } else if (this.config.isTrusted() && this.secrets.deviceId() == null) {
-            this.secrets = this.secrets.withIdentity(
-                    this.config.deviceId(),
-                    this.config.deviceName(),
-                    this.config.linkedAccountUuid(),
-                    this.config.linkedAccountName(),
-                    "trusted"
-            );
-            this.secretStore.save(this.secrets);
+            final String devId = this.config.deviceId();
+            final String devName = this.config.deviceName();
+            final String acctUuid = this.config.linkedAccountUuid();
+            final String acctName = this.config.linkedAccountName();
+            updateSecrets(latest -> latest.deviceId() == null
+                    ? latest.withIdentity(devId, devName, acctUuid, acctName, "trusted")
+                    : latest);
         }
     }
 
@@ -171,9 +171,9 @@ public final class QloudService {
         configStore.save(next);
     }
 
-    public synchronized void updateSecrets(DeviceSecrets next) throws IOException {
-        this.secrets = next;
-        secretStore.save(next);
+    public synchronized DeviceSecrets updateSecrets(UnaryOperator<DeviceSecrets> updater) throws IOException {
+        this.secrets = secretStore.updateLocked(updater);
+        return this.secrets;
     }
 
     private synchronized void reloadState() throws IOException {
@@ -777,25 +777,45 @@ public final class QloudService {
                 "ok",
                 null,
                 "0.1.0",
-                "https://ko-fi.com/q7sa",
+                "https://ko-fi.com/q7_sa",
                 null,
                 null,
                 null
         );
     }
 
-    public Path saveRecoveryKeyToFile(String recoveryKey) throws IOException {
+    public Path defaultRecoveryKeySavePath() {
+        String home = System.getProperty("user.home", ".");
+        return Path.of(home).toAbsolutePath().normalize().resolve("qloud-recovery-key.txt");
+    }
+
+    public static boolean looksLikeCloudSyncedPath(Path path) {
+        if (path == null) {
+            return false;
+        }
+        String normalized = path.toAbsolutePath().normalize().toString().toLowerCase(java.util.Locale.ROOT);
+        return normalized.contains("onedrive")
+                || normalized.contains("dropbox")
+                || normalized.contains("icloud")
+                || normalized.contains("google drive")
+                || normalized.contains("googledrive")
+                || normalized.contains("mobile documents");
+    }
+
+    public Path saveRecoveryKeyToFile(String recoveryKey, Path destination) throws IOException {
         if (recoveryKey == null || recoveryKey.isBlank()) {
             throw new IllegalArgumentException("No recovery key to save.");
         }
-        String home = System.getProperty("user.home", ".");
-        Path desktop = Path.of(home, "Desktop");
-        Path dir = Files.isDirectory(desktop) ? desktop : gameDir;
-        Path dest = dir.resolve("qloud-recovery-key.txt");
+        if (destination == null) {
+            throw new IllegalArgumentException("No save destination selected.");
+        }
+        Path dest = destination.toAbsolutePath().normalize();
         String content = "Qloud Settings Recovery Key (keep offline and private!)\n"
+                + "WARNING: Do not keep this file in a cloud-synced folder (OneDrive, Dropbox, Google Drive, iCloud).\n"
                 + "Account: " + (config.linkedAccountName() != null ? config.linkedAccountName() : "unknown") + "\n"
                 + "Recovery Key: " + recoveryKey.trim() + "\n";
         AtomicFileWriter.writeString(dest, content);
+        SecretStore.restrictFilePermissions(dest);
         return dest;
     }
 
@@ -845,7 +865,7 @@ public final class QloudService {
                 if (tokens.accountIsNew() && "trusted".equals(tokens.trust())) {
                     String vaultB64 = Base64.getEncoder().encodeToString(tempVaultKey);
                     String recoveryKey = VaultCrypto.encodeRecoveryKey(tempVaultKey);
-                updateSecrets(new DeviceSecrets(vaultB64, privB64, pubB64, tokens.deviceToken(), tokens.refreshToken())
+                updateSecrets(ignored -> new DeviceSecrets(vaultB64, privB64, pubB64, tokens.deviceToken(), tokens.refreshToken())
                         .withIdentity(tokens.deviceId(), config.deviceName(), tokens.uuid(), tokens.username(), "trusted"));
                 updateConfig(config.withCloudAccount(
                         true, "trusted", tokens.deviceId(), config.deviceName(), tokens.uuid(), tokens.username()
@@ -857,7 +877,7 @@ public final class QloudService {
                         DEFAULT_PROFILE_ID, DEFAULT_PROFILE_NAME, "Passive cloud sync baseline", "Enabled Qloud Sync"
                 );
                 SyncEngine.PushOutcome outcome = syncEngine.pushOrQueue(
-                        config, secretStore.load(), configStore, secretStore, profileStore, keyRegistry, baseline
+                        config, secrets, configStore, secretStore, profileStore, keyRegistry, baseline
                 );
                 reloadState();
                 if (outcome.headSnapshotId() != null) {
@@ -871,7 +891,7 @@ public final class QloudService {
                 }
 
                 // Existing account -> pending approval (discard temporary vault key)
-                updateSecrets(new DeviceSecrets(null, privB64, pubB64, tokens.deviceToken(), tokens.refreshToken())
+                updateSecrets(ignored -> new DeviceSecrets(null, privB64, pubB64, tokens.deviceToken(), tokens.refreshToken())
                         .withIdentity(tokens.deviceId(), config.deviceName(), tokens.uuid(), tokens.username(), "pending"));
                 updateConfig(config.withCloudAccount(
                         true, "pending", tokens.deviceId(), config.deviceName(), tokens.uuid(), tokens.username()
@@ -904,13 +924,14 @@ public final class QloudService {
                                 Base64.getDecoder().decode(secrets.deviceX25519PrivateBase64())
                         );
                         byte[] vaultKey = VaultCrypto.unwrapVaultKey(self.wrappedVaultKey(), priv);
-                        DeviceSecrets fresh = secretStore.load();
-                        updateSecrets(fresh
-                                .withVaultKey(Base64.getEncoder().encodeToString(vaultKey))
+                        String vaultKeyB64 = Base64.getEncoder().encodeToString(vaultKey);
+                        updateSecrets(latest -> latest
+                                .withVaultKey(vaultKeyB64)
                                 .withIdentity(config.deviceId(), config.deviceName(), config.linkedAccountUuid(), config.linkedAccountName(), "trusted"));
                     } else {
-                        DeviceSecrets fresh = secretStore.load();
-                        updateSecrets(fresh.withIdentity(config.deviceId(), config.deviceName(), config.linkedAccountUuid(), config.linkedAccountName(), "trusted"));
+                        updateSecrets(latest -> latest.withIdentity(
+                                config.deviceId(), config.deviceName(), config.linkedAccountUuid(), config.linkedAccountName(), "trusted"
+                        ));
                     }
                     updateConfig(config.withDeviceTrust("trusted"));
                     return true;
@@ -936,8 +957,9 @@ public final class QloudService {
                         api, secrets, secretStore, (client, token) -> client.recoverWithVerifier(token, verifierB64)
                 );
                 reloadState();
-                updateSecrets(secretStore.load()
-                        .withVaultKey(Base64.getEncoder().encodeToString(vaultKey))
+                String vaultKeyB64 = Base64.getEncoder().encodeToString(vaultKey);
+                updateSecrets(latest -> latest
+                        .withVaultKey(vaultKeyB64)
                         .withIdentity(config.deviceId(), config.deviceName(), config.linkedAccountUuid(), config.linkedAccountName(), "trusted"));
                 updateConfig(config.withDeviceTrust("trusted"));
             } catch (Exception e) {

@@ -99,10 +99,7 @@ public final class ClientConfigStore {
                     asString(root.get("refreshToken"))
             );
             if (!migrated.isEmpty()) {
-                DeviceSecrets existing = secretStore.load();
-                if (existing.isEmpty()) {
-                    secretStore.save(migrated);
-                }
+                secretStore.updateLocked(existing -> existing.isEmpty() ? migrated : existing);
             }
             save(config);
         }

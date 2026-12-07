@@ -30,6 +30,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 /**
@@ -49,6 +50,11 @@ public final class SecretStore {
     @FunctionalInterface
     public interface TokenRefresher {
         TokenPair refresh(String currentRefreshToken) throws IOException, InterruptedException;
+    }
+
+    @FunctionalInterface
+    private interface LockedOperation<T> {
+        T run() throws IOException, InterruptedException;
     }
 
     public SecretStore(Path secretFile) {
@@ -133,6 +139,31 @@ public final class SecretStore {
 
     public void save(DeviceSecrets secrets) throws IOException {
         Objects.requireNonNull(secrets, "secrets");
+        withExclusiveLockUnchecked(() -> {
+            saveUnlocked(secrets);
+            return null;
+        });
+    }
+
+    /**
+     * Atomically reads the latest secrets file under {@code secrets-<uuid>.lock}, applies
+     * {@code updater} to produce the next state, and writes back only if changed. All non-refresh
+     * callers must go through this helper so a concurrent refresh token rotation by another
+     * instance on this PC is never overwritten with stale in-memory tokens.
+     */
+    public DeviceSecrets updateLocked(UnaryOperator<DeviceSecrets> updater) throws IOException {
+        Objects.requireNonNull(updater, "updater");
+        return withExclusiveLockUnchecked(() -> {
+            DeviceSecrets latest = load();
+            DeviceSecrets next = Objects.requireNonNull(updater.apply(latest), "updated secrets");
+            if (!next.equals(latest)) {
+                saveUnlocked(next);
+            }
+            return next;
+        });
+    }
+
+    private void saveUnlocked(DeviceSecrets secrets) throws IOException {
         ensureParentDirRestricted();
 
         Map<String, Object> root = new LinkedHashMap<>();
@@ -172,17 +203,22 @@ public final class SecretStore {
         if (!Files.isRegularFile(legacyStore.secretFile())) {
             return false;
         }
-        DeviceSecrets current = load();
-        if (!current.isEmpty()) {
-            return false;
-        }
         DeviceSecrets legacy = legacyStore.load();
         if (legacy.isEmpty()) {
             return false;
         }
-        save(legacy);
-        Files.deleteIfExists(legacyStore.secretFile());
-        return true;
+        boolean migrated = Boolean.TRUE.equals(withExclusiveLockUnchecked(() -> {
+            DeviceSecrets current = load();
+            if (!current.isEmpty()) {
+                return false;
+            }
+            saveUnlocked(legacy);
+            return true;
+        }));
+        if (migrated) {
+            Files.deleteIfExists(legacyStore.secretFile());
+        }
+        return migrated;
     }
 
     /**
@@ -193,6 +229,34 @@ public final class SecretStore {
     public DeviceSecrets refreshTokensLocked(String failedAccessToken, TokenRefresher refresher)
             throws IOException, InterruptedException {
         Objects.requireNonNull(refresher, "refresher");
+        return withExclusiveLock(() -> {
+            DeviceSecrets latest = load();
+            if (latest.hasTokens()
+                    && failedAccessToken != null
+                    && !failedAccessToken.equals(latest.deviceToken())) {
+                // Another instance on this PC refreshed while we waited for the lock.
+                return latest;
+            }
+            if (latest.refreshToken() == null || latest.refreshToken().isBlank()) {
+                throw new IOException("No refresh token available");
+            }
+            TokenPair rotated = refresher.refresh(latest.refreshToken());
+            DeviceSecrets updated = latest.withTokens(rotated.deviceToken(), rotated.refreshToken());
+            saveUnlocked(updated);
+            return updated;
+        });
+    }
+
+    private <T> T withExclusiveLockUnchecked(LockedOperation<T> op) throws IOException {
+        try {
+            return withExclusiveLock(op);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Interrupted while waiting for secrets lock", e);
+        }
+    }
+
+    private <T> T withExclusiveLock(LockedOperation<T> op) throws IOException, InterruptedException {
         ensureParentDirRestricted();
         Path lockFile = lockFilePath();
         Object monitor = IN_PROCESS_LOCKS.computeIfAbsent(lockFile, ignored -> new Object());
@@ -203,20 +267,7 @@ public final class SecretStore {
                     StandardOpenOption.WRITE
             ); FileLock ignoredLock = ch.lock()) {
                 restrictPermissions(lockFile, false);
-                DeviceSecrets latest = load();
-                if (latest.hasTokens()
-                        && failedAccessToken != null
-                        && !failedAccessToken.equals(latest.deviceToken())) {
-                    // Another instance on this PC refreshed while we waited for the lock.
-                    return latest;
-                }
-                if (latest.refreshToken() == null || latest.refreshToken().isBlank()) {
-                    throw new IOException("No refresh token available");
-                }
-                TokenPair rotated = refresher.refresh(latest.refreshToken());
-                DeviceSecrets updated = latest.withTokens(rotated.deviceToken(), rotated.refreshToken());
-                save(updated);
-                return updated;
+                return op.run();
             }
         }
     }
@@ -236,7 +287,10 @@ public final class SecretStore {
     }
 
     public void clear() throws IOException {
-        Files.deleteIfExists(secretFile);
+        withExclusiveLockUnchecked(() -> {
+            Files.deleteIfExists(secretFile);
+            return null;
+        });
     }
 
     /**
@@ -282,6 +336,12 @@ public final class SecretStore {
             return Files.exists(a) && Files.exists(b) && Files.isSameFile(a, b);
         } catch (IOException e) {
             return a.toAbsolutePath().normalize().equals(b.toAbsolutePath().normalize());
+        }
+    }
+
+    public static void restrictFilePermissions(Path file) throws IOException {
+        if (file != null && Files.exists(file)) {
+            restrictPermissions(file, false);
         }
     }
 

@@ -13,8 +13,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -157,6 +159,46 @@ class SecretStoreTest {
                 assertEquals("ref-1", f.get().refreshToken());
             }
             assertEquals(1, refreshCalls.get());
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void updateLockedPreservesConcurrentlyRotatedTokens() throws Exception {
+        Path secretFile = tempDir.resolve("private/secrets-concurrent.json");
+        SecretStore store = new SecretStore(secretFile);
+        store.save(new DeviceSecrets(null, "priv", "pub", "tok-old", "ref-old")
+                .withIdentity("dev_1", "PC-A", "uuid1", "Steve", "pending"));
+
+        CountDownLatch refreshStarted = new CountDownLatch(1);
+        CountDownLatch allowRefreshFinish = new CountDownLatch(1);
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<DeviceSecrets> refreshFuture = pool.submit(() -> store.refreshTokensLocked("tok-old", oldRef -> {
+                refreshStarted.countDown();
+                assertTrue(allowRefreshFinish.await(5, TimeUnit.SECONDS));
+                return new SecretStore.TokenPair("tok-rotated", "ref-rotated");
+            }));
+
+            assertTrue(refreshStarted.await(5, TimeUnit.SECONDS));
+
+            // Concurrent caller trying to set vaultKey + trusted status while refresh is in flight
+            Future<DeviceSecrets> updateFuture = pool.submit(() -> store.updateLocked(latest ->
+                    latest.withVaultKey("vault-new")
+                            .withIdentity(latest.deviceId(), latest.deviceName(), latest.accountUuid(), latest.accountName(), "trusted")));
+
+            allowRefreshFinish.countDown();
+            DeviceSecrets afterRefresh = refreshFuture.get(5, TimeUnit.SECONDS);
+            DeviceSecrets afterUpdate = updateFuture.get(5, TimeUnit.SECONDS);
+
+            assertEquals("tok-rotated", afterRefresh.deviceToken());
+            DeviceSecrets persisted = store.load();
+            assertEquals("vault-new", persisted.vaultKeyBase64());
+            assertEquals("trusted", persisted.deviceTrust());
+            assertEquals("tok-rotated", persisted.deviceToken());
+            assertEquals("ref-rotated", persisted.refreshToken());
+            assertEquals(persisted, afterUpdate);
         } finally {
             pool.shutdownNow();
         }

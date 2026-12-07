@@ -74,6 +74,7 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
 
     private EditBox inputBox;
     private String recoveryKeyNotice;
+    private boolean savingRecoveryKey;
     private boolean showSupportDetails;
     private int staleSecretsCount;
     private boolean pendingAutoEnableSync;
@@ -412,12 +413,46 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
     }
 
     private void saveRecoveryKeyFile() {
-        try {
-            Path dest = service.saveRecoveryKeyToFile(recoveryKeyNotice);
-            showBanner("Saved recovery key to " + dest.getFileName(), 0xFF22C55E);
-        } catch (IOException e) {
-            showBanner("Save failed: " + e.getMessage(), 0xFFEF4444);
+        if (recoveryKeyNotice == null || savingRecoveryKey) {
+            return;
         }
+        savingRecoveryKey = true;
+        final String keyToSave = recoveryKeyNotice;
+        final Path defaultPath = service.defaultRecoveryKeySavePath();
+        showBanner("Choose where to save your recovery key (avoid cloud-synced folders)...", 0xFF38BDF8);
+        McCompat.showSaveFileDialogAsync(
+                "Save Qloud Recovery Key (keep offline)",
+                defaultPath,
+                "*.txt",
+                "Text files (*.txt)"
+        ).thenApplyAsync(chosenOpt -> chosenOpt.map(chosen -> {
+            try {
+                return service.saveRecoveryKeyToFile(keyToSave, chosen);
+            } catch (IOException e) {
+                throw new RuntimeException(e.getMessage(), e);
+            }
+        })).whenComplete((savedOpt, err) -> {
+            if (minecraft == null) {
+                savingRecoveryKey = false;
+                return;
+            }
+            minecraft.execute(() -> {
+                savingRecoveryKey = false;
+                if (err != null) {
+                    Throwable cause = err.getCause() != null ? err.getCause() : err;
+                    showBanner("Save failed: " + cause.getMessage(), 0xFFEF4444);
+                } else if (savedOpt.isEmpty()) {
+                    showBanner("Recovery key save cancelled.", 0xFF94A3B8);
+                } else {
+                    Path savedPath = savedOpt.get();
+                    if (QloudService.looksLikeCloudSyncedPath(savedPath)) {
+                        showBanner("Saved to " + savedPath.getFileName() + " — WARNING: cloud-synced folder detected! Move offline.", 0xFFF59E0B);
+                    } else {
+                        showBanner("Saved recovery key to " + savedPath.getFileName() + " (keep offline).", 0xFF22C55E);
+                    }
+                }
+            });
+        });
     }
 
     private void saveCurrentProfile() {
@@ -817,10 +852,11 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
             nextY += 50;
         }
         if (recoveryKeyNotice != null) {
-            canvas.fillCard(x, nextY, panelW, 46, 0xF0451A03, 0xFFF59E0B, 0xFFFBBF24);
-            canvas.drawText("SAVE RECOVERY KEY (shown once — use Copy or Save Key above):", x + 12, nextY + 9, 0xFFFDE68A);
-            canvas.drawText(recoveryKeyNotice, x + 12, nextY + 26, 0xFFFFFFFF);
-            nextY += 54;
+            canvas.fillCard(x, nextY, panelW, 60, 0xF0451A03, 0xFFF59E0B, 0xFFFBBF24);
+            canvas.drawText("SAVE RECOVERY KEY (shown once — use Copy or Save Key above):", x + 12, nextY + 8, 0xFFFDE68A);
+            canvas.drawText(recoveryKeyNotice, x + 12, nextY + 24, 0xFFFFFFFF);
+            canvas.drawText("Do not save in a cloud-synced folder (OneDrive, Dropbox, iCloud, Google Drive).", x + 12, nextY + 42, 0xFFFCA5A5);
+            nextY += 68;
         }
 
         if (showSupportDetails) {
