@@ -1,10 +1,7 @@
 package net.q7sa.qloudsettings;
 
-import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.api.ClientModInitializer;
-import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
-import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
@@ -12,7 +9,6 @@ import net.minecraft.network.chat.Component;
 import net.q7sa.qloudsettings.compat.McCompat;
 import net.q7sa.qloudsettings.core.mods.KnownModsRegistry;
 import net.q7sa.qloudsettings.core.registry.KeyRegistry;
-import net.q7sa.qloudsettings.core.storage.LocalProfile;
 import net.q7sa.qloudsettings.service.QloudService;
 import net.q7sa.qloudsettings.ui.QloudFirstLaunchScreen;
 import net.q7sa.qloudsettings.ui.QloudMainScreen;
@@ -21,7 +17,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.util.List;
 
 /**
  * Client entrypoint for Qloud Settings.
@@ -32,8 +27,6 @@ public final class QloudSettingsClient implements ClientModInitializer {
     public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
 
     private static QloudService service;
-    private static KeyMapping openHubKey;
-    private static KeyMapping cycleProfileKey;
     private static boolean firstLaunchShownThisSession;
 
     @Override
@@ -52,8 +45,8 @@ public final class QloudSettingsClient implements ClientModInitializer {
             throw new IllegalStateException("Failed to initialize Qloud Settings", e);
         }
 
-        openHubKey = McCompat.registerKeyMapping("key.qloudsettings.open", InputConstants.KEY_K);
-        cycleProfileKey = McCompat.registerKeyMapping("key.qloudsettings.cycle_profile", InputConstants.KEY_RBRACKET);
+        // No keybinds on purpose (owner decision): Qloud is opened from the "Qloud Settings..." button
+        // on the Options screen, so players don't get extra controls to manage.
 
         Runnable askApprovalToast = () -> McCompat.showToast(
                 Component.translatable("qloudsettings.toast.remote_title"),
@@ -99,49 +92,11 @@ public final class QloudSettingsClient implements ClientModInitializer {
                 client.execute(() -> McCompat.setScreen(new QloudFirstLaunchScreen(screen, service)));
             }
         });
-
-        ClientTickEvents.END_CLIENT_TICK.register(client -> {
-            if (openHubKey != null && openHubKey.consumeClick()) {
-                McCompat.setScreen(new QloudMainScreen(null, service));
-            }
-            if (cycleProfileKey != null && cycleProfileKey.consumeClick()) {
-                cycleActiveProfile();
-            }
-        });
     }
 
     public static void onGameOptionsSaved() {
         if (service != null) {
             service.onGameOptionsSaved();
-        }
-    }
-
-    private static void cycleActiveProfile() {
-        try {
-            List<LocalProfile> profiles = service.listProfiles();
-            if (profiles.isEmpty()) {
-                McCompat.showToast(
-                        Component.translatable("qloudsettings.name"),
-                        Component.translatable("qloudsettings.toast.no_profiles")
-                );
-                return;
-            }
-            String activeId = service.config().activeProfileId();
-            int nextIndex = 0;
-            for (int i = 0; i < profiles.size(); i++) {
-                if (profiles.get(i).id().equals(activeId)) {
-                    nextIndex = (i + 1) % profiles.size();
-                    break;
-                }
-            }
-            LocalProfile next = profiles.get(nextIndex);
-            var outcome = service.applyProfile(next);
-            McCompat.showToast(
-                    Component.translatable("qloudsettings.toast.applied_title"),
-                    Component.literal(next.name() + " (" + outcome.appliedCount() + " settings)")
-            );
-        } catch (IOException e) {
-            LOGGER.warn("Quick profile cycle failed", e);
         }
     }
 }

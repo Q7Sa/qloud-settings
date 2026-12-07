@@ -289,7 +289,7 @@ public final class QloudService {
                 if (!plan.applyNow().isEmpty()) {
                     applyPlannedChanges(current, plan.applyNow(), plan.nextSyncedGlobal(), "Before applying queued launch settings");
                     notifyPassiveToast("Synced " + plan.applyNow().size() + " queued setting"
-                            + (plan.applyNow().size() == 1 ? "" : "s") + " · press K to undo");
+                            + (plan.applyNow().size() == 1 ? "" : "s") + " · undo in Options → Qloud Settings");
                 }
                 updateConfig(config.withQueuedLaunchSettings(Map.of()));
             }
@@ -451,7 +451,7 @@ public final class QloudService {
         int nowCount = plan.applyNow().size();
         int deferredCount = plan.deferToNextLaunch().size();
         if (nowCount > 0) {
-            String msg = "Synced " + nowCount + " setting" + (nowCount == 1 ? "" : "s") + " · press K to undo";
+            String msg = "Synced " + nowCount + " setting" + (nowCount == 1 ? "" : "s") + " · undo in Options → Qloud Settings";
             if (deferredCount > 0) {
                 msg += " (+" + deferredCount + " on next launch)";
             }

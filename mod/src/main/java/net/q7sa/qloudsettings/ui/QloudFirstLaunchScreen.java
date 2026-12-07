@@ -67,6 +67,6 @@ public final class QloudFirstLaunchScreen extends AnimatedQloudScreen {
         canvas.drawText("• Hardware & GPU settings stay local per device.", x + 20, ty + 18, 0xFF94A3B8);
         canvas.drawText("• End-to-end encrypted before leaving your computer.", x + 20, ty + 36, 0xFF2DD4BF);
         canvas.drawText("• Zero network traffic if you choose Keep Local Only.", x + 20, ty + 54, 0xFF94A3B8);
-        canvas.drawText("Press K anytime to review, undo, or manage Advanced options.", x + 20, ty + 76, 0xFFFBBF24);
+        canvas.drawText("Open Options → Qloud Settings... anytime to review, undo, or manage Advanced options.", x + 20, ty + 76, 0xFFFBBF24);
     }
 }
