@@ -13,9 +13,41 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ManifestVerifierTest {
     @Test
-    void defaultVerifierFailsClosedWhenNoRealKeysAreConfigured() {
-        assertFalse(ManifestVerifier.hasConfiguredKeys());
-        assertThrows(IllegalStateException.class, ManifestVerifier::defaultVerifier);
+    void officialKeysFromPublicKeysPropertiesLoad() throws Exception {
+        // manifest/public-keys.properties holds the owner's real keys (T17); both must parse as Ed25519.
+        java.util.Properties props = new java.util.Properties();
+        try (var in = java.nio.file.Files.newBufferedReader(java.nio.file.Path.of(
+                System.getProperty("qloud.fixtures.dir", "../../fixtures"), "..", "manifest", "public-keys.properties"))) {
+            props.load(in);
+        }
+        String primary = props.getProperty("primary", "").trim();
+        String backup = props.getProperty("backup", "").trim();
+        if (primary.isEmpty()) {
+            // Fail closed when no keys are configured.
+            assertFalse(ManifestVerifier.hasConfiguredKeys());
+            assertThrows(IllegalStateException.class, ManifestVerifier::defaultVerifier);
+            return;
+        }
+        ManifestVerifier.parseEd25519PublicKey(primary);
+        ManifestVerifier.parseEd25519PublicKey(backup);
+        org.junit.jupiter.api.Assertions.assertTrue(ManifestVerifier.hasConfiguredKeys());
+        org.junit.jupiter.api.Assertions.assertNotNull(ManifestVerifier.defaultVerifier());
+    }
+
+    @Test
+    void publishedManifestIsSignedByAnOfficialKeyIfSignaturePresent() throws Exception {
+        java.nio.file.Path dir = java.nio.file.Path.of(System.getProperty("qloud.fixtures.dir", "../../fixtures"), "..", "manifest");
+        java.nio.file.Path json = dir.resolve("manifest.json");
+        java.nio.file.Path sig = dir.resolve("manifest.json.sig");
+        if (!java.nio.file.Files.exists(json) || !java.nio.file.Files.exists(sig) || !ManifestVerifier.hasConfiguredKeys()) {
+            return; // Not published yet.
+        }
+        ManifestVerifier.VerifiedManifest v = ManifestVerifier.defaultVerifier().verify(
+                java.nio.file.Files.readAllBytes(json),
+                java.nio.file.Files.readString(sig),
+                0,
+                java.time.Instant.now());
+        org.junit.jupiter.api.Assertions.assertEquals("https://qloud-api.q7sa.net", v.manifest().api().get(0));
     }
 
     @Test
