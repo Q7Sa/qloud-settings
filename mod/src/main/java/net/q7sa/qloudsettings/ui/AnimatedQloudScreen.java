@@ -94,7 +94,7 @@ public abstract class AnimatedQloudScreen extends Screen {
         scrollOffset += (targetScrollOffset - scrollOffset) * Math.min(1.0, dt * 14.0);
 
         canvas.fill(0, 0, width, height, 0xEC090D16);
-        canvas.fill(0, 0, width, 2, 0xFF38BDF8);
+        canvas.fill(0, 0, width, 2, 0xFF3B6CF6);
 
         renderContent(canvas, mouseX, mouseY, dt);
 

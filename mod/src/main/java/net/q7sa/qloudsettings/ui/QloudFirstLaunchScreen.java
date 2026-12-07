@@ -59,8 +59,12 @@ public final class QloudFirstLaunchScreen extends AnimatedQloudScreen {
         int x = (width - cardW) / 2;
         int y = (height - cardH) / 2 + slideOffsetY();
 
-        canvas.fillCard(x, y, cardW, cardH, 0xF0111827, 0xFF38BDF8, 0xFF38BDF8);
-        canvas.drawCenteredText(Component.translatable("qloudsettings.first_launch.title"), width / 2, y + 16, 0xFFF8FAFC);
+        canvas.fillCard(x, y, cardW, cardH, 0xF0111827, 0xFF3B6CF6, 0xFF3B6CF6);
+        Component heading = Component.translatable("qloudsettings.first_launch.title");
+        int headingW = canvas.textWidth(heading.getString());
+        int startX = width / 2 - (16 + 6 + headingW) / 2;
+        canvas.drawTexture("qloudsettings", "textures/gui/logo_icon.png", startX, y + 12, 16, 16);
+        canvas.drawText(heading, startX + 22, y + 16, 0xFFF8FAFC);
 
         int ty = y + 40;
         canvas.drawText("Sync your keybinds, FOV, and game options silently across PCs.", x + 20, ty, 0xFFE2E8F0);

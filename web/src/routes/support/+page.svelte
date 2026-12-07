@@ -20,7 +20,7 @@
     <div class="card">
       <strong>Donation link (manifest-driven)</strong>
       <p class="muted">The active donation URL is published inside the signed service manifest so it stays transparent.</p>
-      <a class="btn btn-primary" href="https://ko-fi.com" target="_blank" rel="noreferrer">Donate via Ko-fi (configure handle in manifest)</a>
+      <a class="btn btn-primary" href="https://ko-fi.com/q7_sa" target="_blank" rel="noreferrer">Donate via Ko-fi</a>
     </div>
   </div>
 </div>

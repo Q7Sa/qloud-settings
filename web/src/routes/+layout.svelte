@@ -1,17 +1,19 @@
 <script lang="ts">
+  import '@fontsource/space-grotesk/400.css';
+  import '@fontsource/space-grotesk/700.css';
   import '../app.css';
   let { children } = $props();
 </script>
 
 <div class="shell">
   <header class="topbar">
-    <div class="brand">
-      <div class="brand-mark">Q</div>
+    <a class="brand" href="/">
+      <img class="brand-logo" src="/logo-dark.svg" alt="Qloud Settings logo" width="38" height="38" />
       <div>
-        <div style="font-weight: 700; font-size: 1.05rem;">Qloud Settings</div>
+        <div class="wordmark"><strong>Qloud</strong> <span>Settings</span></div>
         <div class="muted" style="font-size: 0.78rem;">End-to-End Encrypted Minecraft Settings Vault</div>
       </div>
-    </div>
+    </a>
     <nav class="nav-links">
       <a class="btn" href="/">Dashboard</a>
       <a class="btn" href="/share">Public Share</a>

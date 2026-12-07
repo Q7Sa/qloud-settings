@@ -74,7 +74,11 @@ public final class QloudPendingDeviceScreen extends AnimatedQloudScreen {
         int y = (height - cardH) / 2 + slideOffsetY();
 
         canvas.fillCard(x, y, cardW, cardH, 0xF0111827, 0xFFF59E0B, 0xFFF59E0B);
-        canvas.drawCenteredText("New PC Wants to Join Your Vault", width / 2, y + 16, 0xFFFDE68A);
+        String heading = "New PC Wants to Join Your Vault";
+        int headingW = canvas.textWidth(heading);
+        int startX = width / 2 - (16 + 6 + headingW) / 2;
+        canvas.drawTexture("qloudsettings", "textures/gui/logo_icon.png", startX, y + 12, 16, 16);
+        canvas.drawText(heading, startX + 22, y + 16, 0xFFFDE68A);
 
         int ty = y + 42;
         canvas.drawText("Device: " + device.deviceName(), x + 20, ty, 0xFFF8FAFC);

@@ -73,7 +73,13 @@
 </script>
 
 <div class="card">
-  <h1 style="margin-top: 0; font-size: 1.3rem;">Public Profile Share</h1>
+  <div class="share-brand-row">
+    <img class="brand-logo-sm" src="/logo-dark.svg" alt="Qloud Settings" width="32" height="32" />
+    <div>
+      <div class="wordmark" style="font-size: 0.95rem;"><strong>Qloud</strong> <span>Settings</span></div>
+      <h1 style="margin: 0; font-size: 1.3rem; line-height: 1.2;">Public Profile Share</h1>
+    </div>
+  </div>
   <p class="muted">
     Public share links are opt-in and contain <strong>only portable global vanilla keys</strong> (never mod configs,
     never per-device GPU/monitor settings, and never private tokens).

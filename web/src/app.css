@@ -5,7 +5,11 @@
   --border: rgba(148, 163, 184, 0.16);
   --text: #f8fafc;
   --muted: #94a3b8;
-  --accent: #38bdf8;
+  --brand-ink: #0e1330;
+  --brand-blue: #3b6cf6;
+  --brand-soft: #8babff;
+  --brand-pale: #c7d6ff;
+  --accent: #3b6cf6;
   --teal: #2dd4bf;
   --gold: #fbbf24;
   --silver: #cbd5e1;
@@ -60,18 +64,46 @@ code, pre {
   display: flex;
   align-items: center;
   gap: 12px;
+  text-decoration: none;
+  color: inherit;
 }
 
-.brand-mark {
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  background: linear-gradient(135deg, #38bdf8, #2dd4bf);
-  color: #07101f;
-  font-weight: 800;
-  display: grid;
-  place-items: center;
-  box-shadow: 0 6px 22px rgba(56, 189, 248, 0.35);
+.brand-logo {
+  width: 38px;
+  height: 38px;
+  display: block;
+  flex-shrink: 0;
+}
+
+.brand-logo-sm {
+  width: 32px;
+  height: 32px;
+  display: block;
+  flex-shrink: 0;
+}
+
+.share-brand-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.wordmark {
+  font-family: 'Space Grotesk', ui-sans-serif, system-ui, -apple-system, sans-serif;
+  font-size: 1.08rem;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.wordmark strong {
+  font-weight: 700;
+  color: var(--text);
+}
+
+.wordmark span {
+  font-weight: 400;
+  color: var(--brand-pale);
 }
 
 .nav-links {
@@ -106,10 +138,10 @@ code, pre {
 }
 
 .tab-btn.active {
-  background: linear-gradient(135deg, rgba(56, 189, 248, 0.2), rgba(45, 212, 191, 0.14));
+  background: linear-gradient(135deg, rgba(59, 108, 246, 0.24), rgba(139, 171, 255, 0.14));
   color: var(--text);
-  border-color: var(--accent);
-  box-shadow: 0 4px 18px rgba(56, 189, 248, 0.18);
+  border-color: var(--brand-blue);
+  box-shadow: 0 4px 18px rgba(59, 108, 246, 0.22);
 }
 
 .card {
@@ -159,8 +191,8 @@ code, pre {
 }
 
 .btn-primary {
-  background: linear-gradient(135deg, #0284c7, #0d9488);
-  border-color: rgba(56, 189, 248, 0.5);
+  background: linear-gradient(135deg, #3b6cf6, #2a4fb8);
+  border-color: rgba(139, 171, 255, 0.45);
 }
 
 .btn-danger {

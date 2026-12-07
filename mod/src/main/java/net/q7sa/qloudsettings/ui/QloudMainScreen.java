@@ -110,11 +110,12 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
         int panelW = Math.min(520, width - 28);
         int x = (width - panelW) / 2;
 
-        int tabW = panelW / 2;
+        int tabW = 92;
+        int tabStartX = x + panelW - tabW * Tab.values().length;
         for (int i = 0; i < Tab.values().length; i++) {
             Tab tab = Tab.values()[i];
             addQloudWidget(McCompat.createButton(
-                    x + i * tabW, 18, tabW - 4, 20,
+                    tabStartX + i * tabW, 6, tabW - 4, 18,
                     Component.literal(tab.label),
                     () -> switchTab(tab)
             ));
@@ -144,26 +145,26 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
 
         if (pending) {
             addQloudWidget(McCompat.createButton(
-                    x, 48, 168, 20,
+                    x, 38, 168, 20,
                     Component.literal("Check Approval Status"),
                     this::checkPendingApproval
             ));
-            inputBox = new EditBox(font, x + 174, 48, panelW - 312, 20, Component.literal("Recovery Key"));
+            inputBox = new EditBox(font, x + 174, 38, panelW - 312, 20, Component.literal("Recovery Key"));
             inputBox.setMaxLength(120);
             addQloudWidget(inputBox);
             addQloudWidget(McCompat.createButton(
-                    x + panelW - 132, 48, 132, 20,
+                    x + panelW - 132, 38, 132, 20,
                     Component.literal("Unlock w/ Key"),
                     this::unlockWithRecoveryKey
             ));
         } else if (!trusted) {
             addQloudWidget(McCompat.createButton(
-                    x, 48, 178, 20,
+                    x, 38, 178, 20,
                     Component.literal("Enable Cloud Sync"),
                     this::triggerLinkAccount
             ));
             addQloudWidget(McCompat.createButton(
-                    x + 186, 48, 154, 20,
+                    x + 186, 38, 154, 20,
                     Component.literal("Advanced Settings"),
                     () -> {
                         activeTab = Tab.ADVANCED;
@@ -172,7 +173,7 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
                     }
             ));
             addQloudWidget(McCompat.createButton(
-                    x + panelW - 132, 48, 132, 20,
+                    x + panelW - 132, 38, 132, 20,
                     Component.translatable("qloudsettings.cloud.support_btn"),
                     () -> showSupportDetails = !showSupportDetails
             ));
@@ -181,31 +182,31 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
             boolean hasUndo = service.hasUndoableAutoSync();
 
             addQloudWidget(McCompat.createButton(
-                    x, 48, 112, 20,
+                    x, 38, 112, 20,
                     Component.literal("Sync Now"),
                     this::triggerPullProfiles
             ));
             addQloudWidget(McCompat.createButton(
-                    x + 118, 48, 168, 20,
+                    x + 118, 38, 168, 20,
                     Component.literal(autoApply ? "Apply: Automatically" : "Apply: Ask First"),
                     () -> toggleAutoApply(!autoApply)
             ));
             if (hasUndo) {
                 addQloudWidget(McCompat.createButton(
-                        x + 292, 48, 118, 20,
+                        x + 292, 38, 118, 20,
                         Component.literal("Undo Last Sync"),
                         this::triggerUndoAutoSync
                 ));
             }
             addQloudWidget(McCompat.createButton(
-                    x + panelW - 102, 48, 102, 20,
+                    x + panelW - 102, 38, 102, 20,
                     Component.translatable("qloudsettings.cloud.support_btn"),
                     () -> showSupportDetails = !showSupportDetails
             ));
 
             if (recoveryKeyNotice != null) {
                 addQloudWidget(McCompat.createButton(
-                        x, 74, 148, 20,
+                        x, 64, 148, 20,
                         Component.literal("Copy Recovery Key"),
                         () -> {
                             McCompat.copyToClipboard(recoveryKeyNotice);
@@ -213,12 +214,12 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
                         }
                 ));
                 addQloudWidget(McCompat.createButton(
-                        x + 154, 74, 156, 20,
+                        x + 154, 64, 156, 20,
                         Component.literal("Save Key to File..."),
                         this::saveRecoveryKeyFile
                 ));
                 addQloudWidget(McCompat.createButton(
-                        x + 316, 74, 82, 20,
+                        x + 316, 64, 82, 20,
                         Component.literal("Dismiss"),
                         () -> {
                             recoveryKeyNotice = null;
@@ -228,19 +229,19 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
             } else if (!autoApply && service.pendingRemoteUpdate() != null) {
                 LocalProfile remote = service.pendingRemoteUpdate();
                 addQloudWidget(McCompat.createButton(
-                        x, 74, 178, 20,
+                        x, 64, 178, 20,
                         Component.literal("Review Remote Update"),
                         () -> reviewRemoteProfile(remote)
                 ));
             } else if (service.pendingJoinDevice() != null) {
                 QloudService.DeviceListItem pendingDev = service.pendingJoinDevice();
                 addQloudWidget(McCompat.createButton(
-                        x, 74, 198, 20,
+                        x, 64, 198, 20,
                         Component.literal("Approve New PC (" + pendingDev.deviceName() + ")"),
                         () -> McCompat.setScreen(new QloudPendingDeviceScreen(this, service, pendingDev))
                 ));
                 addQloudWidget(McCompat.createButton(
-                        x + 206, 74, 80, 20,
+                        x + 206, 64, 80, 20,
                         Component.literal("Ignore"),
                         () -> {
                             service.ignorePendingJoinDevice(pendingDev.id());
@@ -256,7 +257,7 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
         for (int i = 0; i < AdvancedSection.values().length; i++) {
             AdvancedSection sec = AdvancedSection.values()[i];
             addQloudWidget(McCompat.createButton(
-                    x + i * secW, 46, secW - 4, 18,
+                    x + i * secW, 36, secW - 4, 18,
                     Component.literal((sec == advancedSection ? "• " : "") + sec.label),
                     () -> {
                         advancedSection = sec;
@@ -271,13 +272,13 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
         }
 
         if (advancedSection == AdvancedSection.PROFILES) {
-            inputBox = new EditBox(font, x, 70, panelW - 140, 20, Component.literal("Profile name"));
+            inputBox = new EditBox(font, x, 60, panelW - 140, 20, Component.literal("Profile name"));
             inputBox.setMaxLength(48);
             inputBox.setValue("My Profile");
             addQloudWidget(inputBox);
 
             addQloudWidget(McCompat.createButton(
-                    x + panelW - 132, 70, 132, 20,
+                    x + panelW - 132, 60, 132, 20,
                     Component.translatable("qloudsettings.profiles.save_current"),
                     this::saveCurrentProfile
             ));
@@ -293,7 +294,7 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
         } else if (advancedSection == AdvancedSection.MODS) {
             boolean modSyncOn = service.config().modConfigSyncEnabled();
             addQloudWidget(McCompat.createButton(
-                    x, 70, 200, 20,
+                    x, 60, 200, 20,
                     Component.literal("Mod Config Sync: " + (modSyncOn ? "ON" : "OFF (Default)")),
                     () -> {
                         try {
@@ -309,7 +310,7 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
             int fw = (panelW - 208) / 4;
             for (TierFilter filter : TierFilter.values()) {
                 addQloudWidget(McCompat.createButton(
-                        fx, 70, fw - 2, 20,
+                        fx, 60, fw - 2, 20,
                         Component.literal(filter.label),
                         () -> {
                             tierFilter = filter;
@@ -322,34 +323,34 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
             boolean trusted = service.config().isTrusted();
             String customUrl = service.config().customServerUrl();
             if (trusted) {
-                inputBox = new EditBox(font, x, 70, panelW - 224, 20, Component.literal("Web Code or Server URL"));
+                inputBox = new EditBox(font, x, 60, panelW - 224, 20, Component.literal("Web Code or Server URL"));
                 inputBox.setMaxLength(120);
                 inputBox.setValue(customUrl == null ? "" : customUrl);
                 addQloudWidget(inputBox);
 
                 addQloudWidget(McCompat.createButton(
-                        x + panelW - 218, 70, 118, 20,
+                        x + panelW - 218, 60, 118, 20,
                         Component.literal("Approve Web Code"),
                         this::approveBrowserCode
                 ));
                 addQloudWidget(McCompat.createButton(
-                        x + panelW - 94, 70, 94, 20,
+                        x + panelW - 94, 60, 94, 20,
                         Component.literal("Save URL"),
                         this::saveCustomServerUrl
                 ));
                 addQloudWidget(McCompat.createButton(
-                        x, 96, 130, 20,
+                        x, 86, 130, 20,
                         Component.literal("Refresh Devices"),
                         this::refreshCloudDevices
                 ));
             } else {
-                inputBox = new EditBox(font, x, 70, panelW - 140, 20, Component.literal("Custom Server URL"));
+                inputBox = new EditBox(font, x, 60, panelW - 140, 20, Component.literal("Custom Server URL"));
                 inputBox.setMaxLength(120);
                 inputBox.setValue(customUrl == null ? "" : customUrl);
                 addQloudWidget(inputBox);
 
                 addQloudWidget(McCompat.createButton(
-                        x + panelW - 132, 70, 132, 20,
+                        x + panelW - 132, 60, 132, 20,
                         Component.literal("Save Custom URL"),
                         this::saveCustomServerUrl
                 ));
@@ -358,7 +359,7 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
             if (staleSecretsCount > 0) {
                 int cleanX = trusted ? x + 138 : x;
                 addQloudWidget(McCompat.createButton(
-                        cleanX, 96, 178, 20,
+                        cleanX, 86, 178, 20,
                         Component.literal("Clean Legacy Secrets (" + staleSecretsCount + ")"),
                         () -> {
                             try {
@@ -639,12 +640,12 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
         int listBottom = height - 44;
 
         if (advancedSection == AdvancedSection.PROFILES) {
-            int listTop = 98;
+            int listTop = 88;
             if (mouseY >= listTop && mouseY <= listBottom) {
                 return handleProfileListClick(x, panelW, listTop, mouseX, mouseY);
             }
         } else if (advancedSection == AdvancedSection.MODS) {
-            int listTop = 98;
+            int listTop = 88;
             if (mouseY >= listTop && mouseY <= listBottom) {
                 return handleModListClick(x, panelW, listTop, mouseX, mouseY);
             }
@@ -655,7 +656,7 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
     }
 
     private boolean handleCloudDeviceClick(int x, int panelW, double mouseX, double mouseY) {
-        int curY = 194;
+        int curY = 184;
         for (QloudService.DeviceListItem dev : cloudDevices) {
             if ("pending".equals(dev.trust())) {
                 if (mouseY >= curY + 4 && mouseY <= curY + 24 && mouseX >= x + panelW - 88 && mouseX <= x + panelW - 8) {
@@ -775,24 +776,31 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
     protected void renderContent(UiCanvas canvas, int mouseX, int mouseY, float dtSeconds) {
         int panelW = Math.min(520, width - 28);
         int x = (width - panelW) / 2;
-        int tabW = panelW / 2;
-        float targetX = x + activeTab.ordinal() * tabW;
+
+        // Branded header bar with the Layered Counter mark next to the mod title
+        canvas.drawTexture("qloudsettings", "textures/gui/logo_icon.png", x, 7, 16, 16);
+        canvas.drawText(Component.translatable("qloudsettings.name"), x + 21, 11, 0xFFF8FAFC);
+
+        int tabW = 92;
+        int tabStartX = x + panelW - tabW * Tab.values().length;
+        float targetX = tabStartX + activeTab.ordinal() * tabW;
         if (tabIndicatorX == 0f) {
             tabIndicatorX = targetX;
         } else {
             tabIndicatorX += (targetX - tabIndicatorX) * Math.min(1.0f, dtSeconds * 16.0f);
         }
-        canvas.fill(Math.round(tabIndicatorX), 40, Math.round(tabIndicatorX) + tabW - 4, 42, 0xFF38BDF8);
+        canvas.fill(Math.round(tabIndicatorX), 25, Math.round(tabIndicatorX) + tabW - 4, 27, 0xFF3B6CF6);
+        canvas.fill(x, 29, x + panelW, 30, 0xFF1E293B);
 
         if (activeTab == Tab.SYNC) {
-            renderSyncTab(canvas, x, panelW, 78 + slideOffsetY());
+            renderSyncTab(canvas, x, panelW, 66 + slideOffsetY());
         } else {
-            int listTop = 98 + slideOffsetY();
+            int listTop = 88 + slideOffsetY();
             int listBottom = height - 44;
             switch (advancedSection) {
                 case PROFILES -> renderProfilesTab(canvas, x, panelW, listTop, listBottom, mouseX, mouseY);
                 case MODS -> renderModsTab(canvas, x, panelW, listTop, listBottom, mouseX, mouseY);
-                case SERVER_DEVICES -> renderServerDevicesTab(canvas, x, panelW, 124 + slideOffsetY());
+                case SERVER_DEVICES -> renderServerDevicesTab(canvas, x, panelW, 114 + slideOffsetY());
             }
         }
     }
@@ -804,9 +812,9 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
         boolean hasExtraRow = cfg.isTrusted() && (recoveryKeyNotice != null
                 || (!cfg.autoApplyRemote() && service.pendingRemoteUpdate() != null)
                 || service.pendingJoinDevice() != null);
-        int topY = hasExtraRow ? baseTopY + 24 : baseTopY;
+        int topY = hasExtraRow ? baseTopY + 26 : baseTopY;
 
-        int accent = cfg.isTrusted() ? 0xFF22C55E : (cfg.isPendingApproval() ? 0xFFF59E0B : 0xFF38BDF8);
+        int accent = cfg.isTrusted() ? 0xFF22C55E : (cfg.isPendingApproval() ? 0xFFF59E0B : 0xFF3B6CF6);
         canvas.fillCard(x, topY, panelW, 84, 0xE60F172A, 0xFF1E293B, accent);
 
         if (cfg.isTrusted()) {

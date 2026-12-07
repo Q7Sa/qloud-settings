@@ -4,12 +4,21 @@ import net.minecraft.client.gui.Font;
 import net.minecraft.network.chat.Component;
 
 //? if <=1.19.2 {
-/*import com.mojang.blaze3d.vertex.PoseStack;
-import net.minecraft.client.gui.GuiComponent;*/
+/*import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.PoseStack;
+import net.minecraft.client.gui.GuiComponent;
+import net.minecraft.resources.ResourceLocation;*/
+//?} elif <=1.21.1 {
+/*import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.resources.ResourceLocation;*/
 //?} elif <26.1 {
-/*import net.minecraft.client.gui.GuiGraphics;*/
+/*import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.resources.Identifier;*/
 //?} else {
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.resources.Identifier;
 //?}
 
 /**
@@ -81,6 +90,21 @@ public final class UiCanvas {
         /*graphics.drawString(font, text, x, y, argb);*/
         //?} else {
         graphics.text(font, text, x, y, argb);
+        //?}
+    }
+
+    public void drawTexture(String namespace, String path, int x, int y, int width, int height) {
+        //? if <=1.19.2 {
+        /*RenderSystem.setShaderTexture(0, new ResourceLocation(namespace, path));
+        RenderSystem.enableBlend();
+        RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
+        GuiComponent.blit(graphics, x, y, 0.0F, 0.0F, width, height, width, height);*/
+        //?} elif <=1.20.1 {
+        /*graphics.blit(new ResourceLocation(namespace, path), x, y, 0.0F, 0.0F, width, height, width, height);*/
+        //?} elif <=1.21.1 {
+        /*graphics.blit(ResourceLocation.fromNamespaceAndPath(namespace, path), x, y, 0.0F, 0.0F, width, height, width, height);*/
+        //?} else {
+        graphics.blit(RenderPipelines.GUI_TEXTURED, Identifier.fromNamespaceAndPath(namespace, path), x, y, 0.0F, 0.0F, width, height, width, height);
         //?}
     }
 
