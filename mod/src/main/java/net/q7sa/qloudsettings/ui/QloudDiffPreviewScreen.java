@@ -29,18 +29,23 @@ public final class QloudDiffPreviewScreen extends AnimatedQloudScreen {
     @Override
     protected void init() {
         super.init();
-        int panelW = Math.min(480, width - 32);
+        clearWidgets();
+        int panelW = Math.min(500, width - 24);
         int x = (width - panelW) / 2;
-        int bottomY = height - 38;
+        int bottomY = height - 29;
+        int backW = 92;
+        int applyW = Math.min(180, panelW - backW - 12);
 
-        addQloudWidget(McCompat.createButton(
-                x, bottomY, 110, 22,
+        addQloudWidget(new QloudButton(
+                x, bottomY, backW, 20,
                 Component.translatable("qloudsettings.common.back"),
+                QloudButton.Variant.SECONDARY,
                 this::onClose
         ));
-        addQloudWidget(McCompat.createButton(
-                x + panelW - 180, bottomY, 180, 22,
+        addQloudWidget(new QloudButton(
+                x + panelW - applyW, bottomY, applyW, 20,
                 Component.translatable("qloudsettings.diff.apply_btn"),
+                QloudButton.Variant.PRIMARY,
                 this::applyNow
         ));
     }
@@ -54,59 +59,83 @@ public final class QloudDiffPreviewScreen extends AnimatedQloudScreen {
             );
             onClose();
         } catch (IOException e) {
-            showBanner("Apply failed: " + e.getMessage(), 0xFFEF4444);
+            showBanner("Apply failed: " + e.getMessage(), QloudTheme.DANGER);
         }
     }
 
     @Override
     protected boolean onMouseScroll(double mouseX, double mouseY, double deltaY) {
-        int maxScroll = Math.max(0, changes.size() * 28 - (height - 140));
+        int listTop = 64;
+        int listBottom = height - 42;
+        int viewH = Math.max(40, listBottom - listTop);
+        int maxScroll = Math.max(0, changes.size() * 30 - viewH);
         targetScrollOffset = Math.max(0.0, Math.min(maxScroll, targetScrollOffset - deltaY * 24.0));
         return true;
     }
 
     @Override
     protected void renderContent(UiCanvas canvas, int mouseX, int mouseY, float dtSeconds) {
-        int panelW = Math.min(480, width - 32);
+        int panelW = Math.min(500, width - 24);
         int x = (width - panelW) / 2;
-        int y = 18 + slideOffsetY();
+        int y = 10 + slideOffsetY();
 
-        canvas.fillCard(x, y, panelW, 38, 0xF0111827, 0xFF334155, 0xFF38BDF8);
-        canvas.drawText(Component.translatable("qloudsettings.diff.header", profile.name(), changes.size()), x + 12, y + 8, 0xFFF8FAFC);
-        canvas.drawText(Component.translatable("qloudsettings.diff.backup_note"), x + 12, y + 22, 0xFF94A3B8);
+        canvas.fillCard(x, y, panelW, 44, QloudTheme.SURFACE, QloudTheme.BORDER_CONTROL, QloudTheme.BRAND_BLUE);
+        canvas.drawTexture("qloudsettings", "textures/gui/logo_icon.png", x + 10, y + 7, 14, 14);
+        String headerText = Component.translatable("qloudsettings.diff.header", profile.name(), changes.size()).getString();
+        canvas.drawText(canvas.trimToWidth(headerText, panelW - 38), x + 28, y + 10, QloudTheme.TEXT_PRIMARY);
+        String note = Component.translatable("qloudsettings.diff.backup_note").getString();
+        canvas.drawText(canvas.trimToWidth(note, panelW - 22), x + 12, y + 27, QloudTheme.TEXT_MUTED);
 
-        int listTop = y + 46;
-        int listBottom = height - 48;
-        int curY = listTop - (int) Math.round(scrollOffset);
+        int listTop = y + 52;
+        int listBottom = height - 42;
+        int viewH = Math.max(40, listBottom - listTop);
 
         if (changes.isEmpty()) {
-            canvas.fillCard(x, listTop, panelW, 44, 0xE00F172A, 0xFF1E293B, 0xFF2DD4BF);
-            canvas.drawCenteredText(Component.translatable("qloudsettings.diff.no_changes"), width / 2, listTop + 18, 0xFF94A3B8);
-            return;
+            canvas.fillCard(x, listTop, panelW, 44, QloudTheme.SURFACE, QloudTheme.BORDER_SUBTLE, 0xFF2DD4BF);
+            canvas.drawCenteredText(Component.translatable("qloudsettings.diff.no_changes"), width / 2, listTop + 18, QloudTheme.TEXT_MUTED);
+        } else {
+            int maxScroll = Math.max(0, changes.size() * 30 - viewH);
+            if (targetScrollOffset > maxScroll) {
+                targetScrollOffset = maxScroll;
+            }
+            int curY = listTop - (int) Math.round(scrollOffset);
+            canvas.enableScissor(x - 2, listTop, x + panelW + 6, listBottom);
+            for (SettingChange change : changes) {
+                if (curY + 24 >= listTop && curY <= listBottom) {
+                    int accent = switch (change.type()) {
+                        case ADDED -> QloudTheme.SUCCESS;
+                        case MODIFIED -> QloudTheme.WARNING;
+                        case REMOVED -> QloudTheme.DANGER;
+                    };
+                    String prefix = switch (change.type()) {
+                        case ADDED -> "+ ";
+                        case MODIFIED -> "~ ";
+                        case REMOVED -> "- ";
+                    };
+                    boolean hovered = mouseX >= x && mouseX <= x + panelW && mouseY >= curY && mouseY <= curY + 24;
+                    canvas.fillCard(
+                            x, curY, panelW, 24,
+                            hovered ? QloudTheme.SURFACE_HOVER : QloudTheme.SURFACE,
+                            hovered ? QloudTheme.BORDER_CONTROL : QloudTheme.BORDER_SUBTLE,
+                            accent
+                    );
+                    String modeBadge = "[" + change.applyMode().wireName() + "]";
+                    int badgeW = canvas.textWidth(modeBadge);
+                    String summary = prefix + change.key() + ": "
+                            + (change.oldValue() == null ? "∅" : change.oldValue())
+                            + " -> "
+                            + (change.newValue() == null ? "∅" : change.newValue());
+                    canvas.drawText(canvas.trimToWidth(summary, panelW - badgeW - 26), x + 10, curY + 8, QloudTheme.TEXT_SECONDARY);
+                    canvas.drawText(modeBadge, x + panelW - badgeW - 8, curY + 8, QloudTheme.TEXT_MUTED);
+                }
+                curY += 30;
+            }
+            canvas.disableScissor();
+            canvas.drawScrollbar(x + panelW + 2, listTop, listBottom, scrollOffset, maxScroll);
         }
 
-        for (SettingChange change : changes) {
-            if (curY + 24 >= listTop && curY <= listBottom) {
-                int accent = switch (change.type()) {
-                    case ADDED -> 0xFF22C55E;
-                    case MODIFIED -> 0xFFF59E0B;
-                    case REMOVED -> 0xFFEF4444;
-                };
-                String prefix = switch (change.type()) {
-                    case ADDED -> "+ ";
-                    case MODIFIED -> "~ ";
-                    case REMOVED -> "- ";
-                };
-                canvas.fillCard(x, curY, panelW, 24, 0xE60F172A, 0xFF1E293B, accent);
-                String summary = prefix + change.key() + ": "
-                        + (change.oldValue() == null ? "∅" : change.oldValue())
-                        + " -> "
-                        + (change.newValue() == null ? "∅" : change.newValue());
-                canvas.drawText(canvas.trimToWidth(summary, panelW - 104), x + 10, curY + 8, 0xFFE2E8F0);
-                String modeBadge = "[" + change.applyMode().wireName() + "]";
-                canvas.drawText(modeBadge, x + panelW - canvas.textWidth(modeBadge) - 8, curY + 8, 0xFF94A3B8);
-            }
-            curY += 28;
-        }
+        // Fixed footer bar so scrolled rows never bleed behind Back/Apply
+        canvas.fill(0, height - 36, width, height, QloudTheme.BAR_BG);
+        canvas.fill(0, height - 37, width, height - 36, QloudTheme.BORDER_SUBTLE);
     }
 }

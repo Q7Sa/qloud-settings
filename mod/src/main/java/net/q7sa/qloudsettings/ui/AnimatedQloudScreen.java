@@ -78,6 +78,10 @@ public abstract class AnimatedQloudScreen extends Screen {
         return false;
     }
 
+    protected boolean onMouseRelease(double mouseX, double mouseY, int button) {
+        return false;
+    }
+
     protected boolean onMouseScroll(double mouseX, double mouseY, double deltaY) {
         return false;
     }
@@ -93,17 +97,25 @@ public abstract class AnimatedQloudScreen extends Screen {
 
         scrollOffset += (targetScrollOffset - scrollOffset) * Math.min(1.0, dt * 14.0);
 
-        canvas.fill(0, 0, width, height, 0xEC090D16);
-        canvas.fill(0, 0, width, 2, 0xFF3B6CF6);
+        canvas.fill(0, 0, width, height, QloudTheme.BACKDROP);
+        canvas.fill(0, 0, width, 2, QloudTheme.BRAND_BLUE);
 
         renderContent(canvas, mouseX, mouseY, dt);
 
         if (bannerText != null && now < bannerExpiresAtMs) {
-            int bw = Math.min(width - 40, Math.max(200, canvas.textWidth(bannerText) + 28));
+            int maxBannerW = Math.max(180, width - 28);
+            var lines = canvas.wrapLines(bannerText, maxBannerW - 24);
+            int bw = maxBannerW;
+            if (lines.size() == 1) {
+                bw = Math.min(maxBannerW, Math.max(180, canvas.textWidth(lines.get(0)) + 28));
+            }
+            int bh = 12 + lines.size() * 11;
             int bx = (width - bw) / 2;
-            int by = height - 34;
-            canvas.fillCard(bx, by, bw, 22, 0xF0111827, bannerColor, bannerColor);
-            canvas.drawCenteredText(bannerText, width / 2, by + 7, 0xFFF8FAFC);
+            int by = Math.max(40, height - 42 - bh);
+            canvas.fillCard(bx, by, bw, bh, QloudTheme.BAR_BG, bannerColor, bannerColor);
+            for (int i = 0; i < lines.size(); i++) {
+                canvas.drawCenteredText(lines.get(i), width / 2, by + 6 + i * 11, QloudTheme.TEXT_PRIMARY);
+            }
         }
     }
 
@@ -150,6 +162,14 @@ public abstract class AnimatedQloudScreen extends Screen {
             return true;
         }
         return super.mouseClicked(mouseX, mouseY, button);
+    }
+
+    @Override
+    public boolean mouseReleased(double mouseX, double mouseY, int button) {
+        if (onMouseRelease(mouseX, mouseY, button)) {
+            return true;
+        }
+        return super.mouseReleased(mouseX, mouseY, button);
     }*/
     //?} else {
     @Override
@@ -158,6 +178,14 @@ public abstract class AnimatedQloudScreen extends Screen {
             return true;
         }
         return super.mouseClicked(event, doubleClick);
+    }
+
+    @Override
+    public boolean mouseReleased(MouseButtonEvent event) {
+        if (onMouseRelease(event.x(), event.y(), event.button())) {
+            return true;
+        }
+        return super.mouseReleased(event);
     }
     //?}
 
