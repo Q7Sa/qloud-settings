@@ -12,6 +12,7 @@ import net.minecraft.client.gui.components.toasts.SystemToast;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.q7sa.qloudsettings.core.mods.ModCompatibilityScanner;
+import net.q7sa.qloudsettings.core.ui.OptionsButtonLayout;
 import org.lwjgl.system.MemoryStack;
 
 import java.io.IOException;
@@ -21,6 +22,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.function.Predicate;
 
 //? if <26.3 {
 /*import org.lwjgl.PointerBuffer;
@@ -96,6 +98,47 @@ public final class McCompat {
         //?} else {
         Screens.getWidgets(screen).add(widget);
         //?}
+    }
+
+    public static List<AbstractWidget> getScreenWidgets(Screen screen) {
+        //? if <26.1 {
+        /*return Screens.getButtons(screen);*/
+        //?} else {
+        return Screens.getWidgets(screen);
+        //?}
+    }
+
+    public static void removeScreenWidgets(Screen screen, Predicate<AbstractWidget> filter) {
+        getScreenWidgets(screen).removeIf(filter);
+    }
+
+    public static int widgetX(AbstractWidget widget) {
+        //? if <=1.19.2 {
+        /*return widget.x;*/
+        //?} else {
+        return widget.getX();
+        //?}
+    }
+
+    public static int widgetY(AbstractWidget widget) {
+        //? if <=1.19.2 {
+        /*return widget.y;*/
+        //?} else {
+        return widget.getY();
+        //?}
+    }
+
+    public static List<OptionsButtonLayout.Rect> collectWidgetBounds(Screen screen) {
+        List<OptionsButtonLayout.Rect> rects = new ArrayList<>();
+        for (AbstractWidget widget : getScreenWidgets(screen)) {
+            rects.add(new OptionsButtonLayout.Rect(
+                    widgetX(widget),
+                    widgetY(widget),
+                    widget.getWidth(),
+                    widget.getHeight()
+            ));
+        }
+        return rects;
     }
 
     public static KeyMapping registerKeyMapping(String translationKey, int glfwKeyCode) {

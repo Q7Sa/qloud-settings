@@ -9,9 +9,11 @@ import net.minecraft.network.chat.Component;
 import net.q7sa.qloudsettings.compat.McCompat;
 import net.q7sa.qloudsettings.core.mods.KnownModsRegistry;
 import net.q7sa.qloudsettings.core.registry.KeyRegistry;
+import net.q7sa.qloudsettings.core.ui.OptionsButtonLayout;
 import net.q7sa.qloudsettings.service.QloudService;
 import net.q7sa.qloudsettings.ui.QloudFirstLaunchScreen;
 import net.q7sa.qloudsettings.ui.QloudMainScreen;
+import net.q7sa.qloudsettings.ui.QloudOptionsButton;
 import net.q7sa.qloudsettings.ui.QloudPendingDeviceScreen;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -74,14 +76,23 @@ public final class QloudSettingsClient implements ClientModInitializer {
 
         ScreenEvents.AFTER_INIT.register((client, screen, scaledWidth, scaledHeight) -> {
             if (McCompat.isOptionsScreen(screen)) {
+                // Remove any prior Qloud button on this screen instance (26.x preserves widgets across resize).
+                McCompat.removeScreenWidgets(screen, w -> w instanceof QloudOptionsButton);
+                var existing = McCompat.collectWidgetBounds(screen);
+                OptionsButtonLayout.Placement placed = OptionsButtonLayout.choosePlacement(
+                        scaledWidth, scaledHeight, existing, 114, 72, 20
+                );
+                Component label = placed.compact()
+                        ? Component.literal("Qloud")
+                        : Component.translatable("qloudsettings.options_button");
                 McCompat.addWidgetToScreen(
                         screen,
-                        McCompat.createButton(
-                                scaledWidth - 126,
-                                8,
-                                118,
-                                20,
-                                Component.translatable("qloudsettings.options_button"),
+                        new QloudOptionsButton(
+                                placed.x(),
+                                placed.y(),
+                                placed.width(),
+                                placed.height(),
+                                label,
                                 () -> McCompat.setScreen(new QloudMainScreen(screen, service))
                         )
                 );
