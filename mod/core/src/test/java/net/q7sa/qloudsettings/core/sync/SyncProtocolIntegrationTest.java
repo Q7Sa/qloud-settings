@@ -247,6 +247,8 @@ class SyncProtocolIntegrationTest {
         ));
 
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var serverExecutor = java.util.concurrent.Executors.newCachedThreadPool();
+        server.setExecutor(serverExecutor);
         server.createContext("/v1/events", ex -> {
             byte[] sseBytes = (": connected\n\n" + "data: " + payload + "\n\n").getBytes(StandardCharsets.UTF_8);
             ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
@@ -275,6 +277,138 @@ class SyncProtocolIntegrationTest {
             assertEquals("2026-12-07T01:10:00Z", evt.createdAt());
         } finally {
             server.stop(0);
+        }
+    }
+
+    @Test
+    void preRegisteredSnapshotIdIgnoresEarlySseEventBeforePutResponseArrives() throws Exception {
+        var ownSnapshotIds = ConcurrentHashMap.<String>newKeySet();
+        var sseClientConnected = new java.util.concurrent.CountDownLatch(1);
+        var sseDeliveredOwnEvent = new java.util.concurrent.CountDownLatch(1);
+        var sseStreamOut = new java.util.concurrent.atomic.AtomicReference<java.io.OutputStream>();
+        var sseTriggeredPull = new java.util.concurrent.atomic.AtomicBoolean(false);
+        var putStartedLatch = new java.util.concurrent.CountDownLatch(1);
+
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var serverExecutor = java.util.concurrent.Executors.newCachedThreadPool();
+        server.setExecutor(serverExecutor);
+        server.createContext("/v1/events", ex -> {
+            ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
+            ex.sendResponseHeaders(200, 0);
+            var out = ex.getResponseBody();
+            out.write(": connected\n\n".getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            sseStreamOut.set(out);
+            sseClientConnected.countDown();
+            try {
+                sseDeliveredOwnEvent.await(5, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+            }
+            out.close();
+        });
+        server.createContext("/v1/profiles", ex -> {
+            String path = ex.getRequestURI().getPath();
+            String[] parts = path.split("/");
+            if ("PUT".equals(ex.getRequestMethod()) && parts.length == 5 && "snapshots".equals(parts[4])) {
+                String reqStr = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+                Map<String, Object> req = MiniJson.parseObject(reqStr);
+                String snapId = (String) req.get("snapshotId");
+                putStartedLatch.countDown();
+
+                // Simulate server broadcasting SSE profile.updated BEFORE writing the PUT HTTP response!
+                String eventJson = MiniJson.stringify(Map.of(
+                        "type", "profile.updated",
+                        "profileId", "default",
+                        "snapshotId", snapId
+                ));
+                var out = sseStreamOut.get();
+                out.write(("data: " + eventJson + "\n\n").getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                try {
+                    assertTrue(sseDeliveredOwnEvent.await(5, java.util.concurrent.TimeUnit.SECONDS));
+                } catch (InterruptedException ignored) {
+                }
+
+                Map<String, Object> stored = Map.of(
+                        "snapshotId", snapId,
+                        "profileId", "default",
+                        "kind", req.get("kind"),
+                        "dataVersion", req.get("dataVersion"),
+                        "byteSize", 32,
+                        "sourceDeviceId", "dev_a",
+                        "createdAt", "2026-12-12T00:10:00Z"
+                );
+                Map<String, Object> prof = Map.of(
+                        "profileId", "default",
+                        "profileName", "My Settings",
+                        "headSnapshotId", snapId,
+                        "updatedAt", "2026-12-12T00:10:00Z"
+                );
+                byte[] resp = MiniJson.stringify(Map.of("snapshot", stored, "profile", prof))
+                        .getBytes(StandardCharsets.UTF_8);
+                ex.sendResponseHeaders(200, resp.length);
+                ex.getResponseBody().write(resp);
+                ex.close();
+                return;
+            }
+            sseTriggeredPull.set(true);
+            ex.sendResponseHeaders(404, 0);
+            ex.close();
+        });
+        server.start();
+
+        try {
+            String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+            QloudApiClient api = new QloudApiClient(QloudApiClient.createDefaultHttpClient(), baseUrl);
+            QloudApiClient.SseHandle sse = api.subscribeEvents("tok-valid", evt -> {
+                if ("profile.updated".equals(evt.type())) {
+                    if (evt.snapshotId() != null && ownSnapshotIds.contains(evt.snapshotId())) {
+                        sseDeliveredOwnEvent.countDown();
+                    } else {
+                        sseTriggeredPull.set(true);
+                        sseDeliveredOwnEvent.countDown();
+                    }
+                }
+            }, err -> {});
+            assertTrue(sseClientConnected.await(5, java.util.concurrent.TimeUnit.SECONDS));
+
+            Path gameDir = tempDir.resolve("race-game");
+            ClientConfigStore cfgStore = ClientConfigStore.forGameDir(gameDir);
+            SecretStore secStore = new SecretStore(tempDir.resolve("race-sec.json"));
+            LocalProfileStore profStore = LocalProfileStore.forGameDir(gameDir);
+            KeyRegistry registry = KeyRegistry.loadDefault();
+            SyncEngine engine = new SyncEngine(OfflineSyncQueue.forGameDir(gameDir));
+
+            byte[] vaultKey = VaultCrypto.generateVaultKey();
+            ClientConfig cfg = ClientConfig.defaults()
+                    .withCustomServerUrl(baseUrl)
+                    .withCloudAccount(true, "trusted", "dev_a", "PC-A", "uuid", "Q7Sa");
+            DeviceSecrets sec = new DeviceSecrets(
+                    Base64.getEncoder().encodeToString(vaultKey), "", "", "tok-valid", "ref-valid"
+            );
+            cfgStore.save(cfg);
+            secStore.save(sec);
+
+            LocalProfile local = profStore.saveSnapshot(
+                    "default", "My Settings", "", 4903,
+                    Map.of("fov", "0.5", "soundCategory_music", "0.0"),
+                    Map.of(), Map.of(), Map.of(), "music off"
+            );
+
+            SyncEngine.PushOutcome outcome = engine.pushOrQueue(
+                    cfg, sec, cfgStore, secStore, profStore, registry, local,
+                    ownSnapshotIds::add
+            );
+            assertTrue(outcome.synced());
+            assertTrue(ownSnapshotIds.contains(outcome.headSnapshotId()));
+            assertFalse(sseTriggeredPull.get(), "Early SSE event for our own PUT must be ignored, not pulled");
+            assertEquals(outcome.headSnapshotId(), cfgStore.load().remoteHeads().get("default"));
+
+            sse.close();
+            engine.shutdown();
+        } finally {
+            server.stop(0);
+            serverExecutor.shutdownNow();
         }
     }
 }

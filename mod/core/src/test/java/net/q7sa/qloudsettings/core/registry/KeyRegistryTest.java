@@ -46,8 +46,14 @@ class KeyRegistryTest {
         assertEquals(SettingScope.GLOBAL, registry.effectiveScope("modelPart_cape", ScopeOverrides.empty()));
         assertEquals(SettingScope.NEVER_SYNC, registry.effectiveScope("moddedUnknownKey", ScopeOverrides.empty()));
 
-        ScopeOverrides overrides = ScopeOverrides.of(Map.of("guiScale", SettingScope.PER_DEVICE));
-        assertEquals(SettingScope.PER_DEVICE, registry.effectiveScope("guiScale", overrides));
+        assertEquals(SettingScope.PER_DEVICE, registry.effectiveScope("guiScale", ScopeOverrides.empty()));
+
+        ScopeOverrides optInGuiScale = ScopeOverrides.of(Map.of(
+                "guiScale", SettingScope.GLOBAL,
+                "fov", SettingScope.PER_DEVICE
+        ));
+        assertEquals(SettingScope.GLOBAL, registry.effectiveScope("guiScale", optInGuiScale));
+        assertEquals(SettingScope.PER_DEVICE, registry.effectiveScope("fov", optInGuiScale));
     }
 
     @Test

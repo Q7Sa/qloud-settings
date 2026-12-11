@@ -78,8 +78,18 @@ public final class SyncEngine {
             boolean notModified,
             String etag,
             List<LocalProfile> updatedProfiles,
-            List<String> warnings
+            List<String> warnings,
+            Map<String, String> snapshotIds,
+            Map<String, Instant> snapshotCreatedAt
     ) {
+        public PullOutcome(
+                boolean notModified,
+                String etag,
+                List<LocalProfile> updatedProfiles,
+                List<String> warnings
+        ) {
+            this(notModified, etag, updatedProfiles, warnings, Map.of(), Map.of());
+        }
     }
 
     @FunctionalInterface
@@ -96,6 +106,19 @@ public final class SyncEngine {
             Consumer<PushOutcome> onSynced,
             Consumer<String> onOfflineQueued
     ) {
+        scheduleProfilePush(configStore, secretStore, profileStore, registry, profile, null, onSynced, onOfflineQueued);
+    }
+
+    public synchronized void scheduleProfilePush(
+            ClientConfigStore configStore,
+            SecretStore secretStore,
+            LocalProfileStore profileStore,
+            KeyRegistry registry,
+            LocalProfile profile,
+            Consumer<String> beforePutSnapshotId,
+            Consumer<PushOutcome> onSynced,
+            Consumer<String> onOfflineQueued
+    ) {
         if (pendingDebounce != null) {
             pendingDebounce.cancel(false);
         }
@@ -106,7 +129,9 @@ public final class SyncEngine {
                 if (!cfg.isTrusted() || !sec.hasVaultKey() || sec.deviceToken() == null) {
                     return;
                 }
-                PushOutcome outcome = pushOrQueue(cfg, sec, configStore, secretStore, profileStore, registry, profile);
+                PushOutcome outcome = pushOrQueue(
+                        cfg, sec, configStore, secretStore, profileStore, registry, profile, beforePutSnapshotId
+                );
                 if (onSynced != null) {
                     onSynced.accept(outcome);
                 }
@@ -126,6 +151,19 @@ public final class SyncEngine {
             LocalProfileStore profileStore,
             KeyRegistry registry,
             LocalProfile profile
+    ) throws IOException {
+        return pushOrQueue(config, secrets, configStore, secretStore, profileStore, registry, profile, null);
+    }
+
+    public PushOutcome pushOrQueue(
+            ClientConfig config,
+            DeviceSecrets secrets,
+            ClientConfigStore configStore,
+            SecretStore secretStore,
+            LocalProfileStore profileStore,
+            KeyRegistry registry,
+            LocalProfile profile,
+            Consumer<String> beforePutSnapshotId
     ) throws IOException {
         if (!config.isTrusted() || !secrets.hasVaultKey()) {
             return new PushOutcome(false, null, profile, 0);
@@ -148,7 +186,7 @@ public final class SyncEngine {
         try {
             return pushWithConflictRetry(
                     api, config, secrets, configStore, secretStore, profileStore, registry,
-                    profile, profileId, baseSnapshotId, kind, vaultKey
+                    profile, profileId, baseSnapshotId, kind, vaultKey, beforePutSnapshotId
             );
         } catch (QloudApiClient.ApiException e) {
             if (e.statusCode() == 403 && "device_pending".equals(e.errorCode())) {
@@ -174,7 +212,8 @@ public final class SyncEngine {
             String profileId,
             String baseSnapshotId,
             String kind,
-            byte[] vaultKey
+            byte[] vaultKey,
+            Consumer<String> beforePutSnapshotId
     ) throws IOException, InterruptedException {
         LocalProfile currentLocal = localProfile;
         String baseId = baseSnapshotId;
@@ -182,6 +221,10 @@ public final class SyncEngine {
 
         for (int attempt = 0; attempt < 2; attempt++) {
             String snapshotId = VaultCrypto.newSnapshotId();
+            if (beforePutSnapshotId != null) {
+                // Register client-generated ID before the HTTP PUT so an early SSE echo is ignored.
+                beforePutSnapshotId.accept(snapshotId);
+            }
             byte[] plaintext = serializeProfilePayload(currentLocal, config.modConfigSyncEnabled());
             String aad = VaultCrypto.snapshotAad(profileId, snapshotId, baseId, currentLocal.dataVersion());
             VaultCrypto.EncryptedPayload enc = VaultCrypto.encryptItem(vaultKey, "profile:" + profileId, aad, plaintext);
@@ -266,11 +309,11 @@ public final class SyncEngine {
             String ifNoneMatch
     ) throws IOException, InterruptedException {
         if (!config.isTrusted() || !secrets.hasVaultKey()) {
-            return new PullOutcome(true, ifNoneMatch, List.of(), List.of());
+            return new PullOutcome(true, ifNoneMatch, List.of(), List.of(), Map.of(), Map.of());
         }
         String apiUrl = resolveApiUrl(config);
         if (apiUrl == null || secrets.deviceToken() == null) {
-            return new PullOutcome(true, ifNoneMatch, List.of(), List.of());
+            return new PullOutcome(true, ifNoneMatch, List.of(), List.of(), Map.of(), Map.of());
         }
 
         QloudApiClient api = new QloudApiClient(http, apiUrl);
@@ -278,7 +321,7 @@ public final class SyncEngine {
                 api, secrets, secretStore, (client, token) -> client.getProfiles(token, ifNoneMatch)
         );
         if (resp.notModified()) {
-            return new PullOutcome(true, resp.etag(), List.of(), List.of());
+            return new PullOutcome(true, resp.etag(), List.of(), List.of(), Map.of(), Map.of());
         }
 
         DeviceSecrets latestSecrets = secretStore.load();
@@ -286,6 +329,8 @@ public final class SyncEngine {
         ClientConfig updatedConfig = config;
         List<LocalProfile> updatedProfiles = new ArrayList<>();
         List<String> warnings = new ArrayList<>();
+        Map<String, String> pulledSnapshotIds = new LinkedHashMap<>();
+        Map<String, Instant> pulledTimestamps = new LinkedHashMap<>();
 
         for (QloudApiClient.RemoteProfileSummary summary : resp.profiles()) {
             String remoteHead = summary.headSnapshotId();
@@ -314,6 +359,8 @@ public final class SyncEngine {
                         "Synced from cloud (" + remoteHead + ")"
                 );
                 updatedProfiles.add(saved);
+                pulledSnapshotIds.put(saved.id(), remoteHead);
+                pulledTimestamps.put(saved.id(), decrypted.updatedAt());
                 updatedConfig = updatedConfig.withRemoteHead(summary.profileId(), remoteHead);
             } catch (Exception e) {
                 warnings.add("Failed to decrypt " + summary.profileId() + ": " + e.getMessage());
@@ -323,7 +370,14 @@ public final class SyncEngine {
         if (!updatedConfig.equals(config)) {
             configStore.save(updatedConfig);
         }
-        return new PullOutcome(false, resp.etag(), List.copyOf(updatedProfiles), List.copyOf(warnings));
+        return new PullOutcome(
+                false,
+                resp.etag(),
+                List.copyOf(updatedProfiles),
+                List.copyOf(warnings),
+                Map.copyOf(pulledSnapshotIds),
+                Map.copyOf(pulledTimestamps)
+        );
     }
 
     @SuppressWarnings("unchecked")
@@ -371,14 +425,14 @@ public final class SyncEngine {
         Map<String, String> modConfigs = readStringMap(root.get("modConfigs"));
         Map<String, String> modVersions = readStringMap(root.get("modVersions"));
         String name = root.get("name") instanceof String s && !s.isBlank() ? s : profileName;
-        Instant now = Instant.now();
+        Instant remoteTime = parseInstantOrNow(meta.createdAt());
 
         return new LocalProfile(
                 profileId,
                 name,
                 "Synced from Qloud",
-                now,
-                now,
+                remoteTime,
+                remoteTime,
                 dataVersion,
                 validatedSettings,
                 Map.of(),
@@ -492,6 +546,17 @@ public final class SyncEngine {
             }
         }
         return result;
+    }
+
+    private static Instant parseInstantOrNow(String iso) {
+        if (iso == null || iso.isBlank()) {
+            return Instant.now();
+        }
+        try {
+            return Instant.parse(iso);
+        } catch (RuntimeException e) {
+            return Instant.now();
+        }
     }
 
     public void shutdown() {

@@ -40,13 +40,16 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyPair;
 import java.security.PrivateKey;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
@@ -89,6 +92,9 @@ public final class QloudService {
     private volatile LocalProfile pendingRemoteUpdate;
     private volatile DeviceListItem pendingJoinDevice;
     private volatile boolean applyingRemoteSettings;
+    private volatile boolean initialSyncReady;
+    private volatile Instant lastLocalOptionsEditAt;
+    private volatile Map<String, String> lastOwnPushedGlobalSettings;
     private volatile LocalBackupStore.BackupEntry lastAutoSyncBackup;
     private volatile Consumer<String> passiveToastCallback;
     private volatile Consumer<DeviceListItem> pendingDeviceCallback;
@@ -144,6 +150,10 @@ public final class QloudService {
                     ? latest.withIdentity(devId, devName, acctUuid, acctName, "trusted")
                     : latest);
         }
+        // Newly linked/hydrated instances on an existing account must pull & apply before auto-uploading defaults.
+        this.initialSyncReady = !this.config.isTrusted()
+                || !this.config.lastSyncedGlobalSettings().isEmpty()
+                || !this.config.remoteHeads().isEmpty();
     }
 
     public Path gameDir() {
@@ -241,8 +251,16 @@ public final class QloudService {
                 evt -> {
                     if ("profile.updated".equals(evt.type())) {
                         String knownHead = evt.profileId() != null ? config.remoteHeads().get(evt.profileId()) : null;
-                        if (evt.snapshotId() != null && (localPushedSnapshotIds.contains(evt.snapshotId())
-                                || evt.snapshotId().equals(knownHead))) {
+                        boolean isOwn = evt.snapshotId() != null && (localPushedSnapshotIds.contains(evt.snapshotId())
+                                || evt.snapshotId().equals(knownHead));
+                        LOGGER.info(
+                                "SSE event received: type={} profile={} snapshotId={} decision={}",
+                                evt.type(),
+                                evt.profileId(),
+                                evt.snapshotId(),
+                                isOwn ? "ignore-own" : "pull-remote"
+                        );
+                        if (isOwn) {
                             return;
                         }
                         pullAndHandleUpdates(false, onRemoteProfileUpdated);
@@ -250,6 +268,11 @@ public final class QloudService {
                             && evt.deviceId() != null
                             && evt.x25519PubB64() != null
                             && !ignoredPendingDeviceIds.contains(evt.deviceId())) {
+                        LOGGER.info(
+                                "SSE event received: type={} deviceId={} decision=notify-pending",
+                                evt.type(),
+                                evt.deviceId()
+                        );
                         try {
                             String fp = VaultCrypto.keyFingerprint(Base64.getDecoder().decode(evt.x25519PubB64()));
                             DeviceListItem pending = new DeviceListItem(
@@ -301,6 +324,8 @@ public final class QloudService {
             lastEtag = null;
             CompletableFuture.runAsync(() -> pullAndHandleUpdates(true, onAskApprovalToast));
             checkPendingDevicesOnLaunch();
+        } else {
+            initialSyncReady = true;
         }
     }
 
@@ -324,12 +349,18 @@ public final class QloudService {
 
     /**
      * Hooked from {@code OptionsMixin} after {@code Options#save} writes {@code options.txt}.
-     * Ignores writes triggered by Qloud itself and checks the last-synced global snapshot to prevent echo loops.
+     * Ignores writes triggered by Qloud itself or startup defaults before initial pull finishes,
+     * and records {@code lastLocalOptionsEditAt} for 3-way conflict resolution.
      */
     public void onGameOptionsSaved() {
-        if (applyingRemoteSettings || !config.isTrusted()) {
+        if (applyingRemoteSettings || !config.isTrusted() || !initialSyncReady) {
             return;
         }
+        lastLocalOptionsEditAt = Instant.now();
+        scheduleDebouncedAutoUpload();
+    }
+
+    private void scheduleDebouncedAutoUpload() {
         synchronized (this) {
             if (pendingAutoUpload != null) {
                 pendingAutoUpload.cancel(false);
@@ -345,7 +376,7 @@ public final class QloudService {
     private void autoUploadIfEdited() {
         try {
             reloadState();
-            if (applyingRemoteSettings || !config.isTrusted()) {
+            if (applyingRemoteSettings || !config.isTrusted() || !initialSyncReady) {
                 return;
             }
             OptionsDocument current = readCurrentOptions();
@@ -360,18 +391,30 @@ public final class QloudService {
                     .map(LocalProfile::name)
                     .orElse(DEFAULT_PROFILE_NAME);
 
+            Map<String, String> globalBeforePush = PassiveSyncPlanner.extractGlobalSettings(current, keyRegistry, overrides);
+            int changedKeys = countChangedKeys(config.lastSyncedGlobalSettings(), globalBeforePush);
+            lastOwnPushedGlobalSettings = globalBeforePush;
+
             LocalProfile saved = captureSnapshotInternal(profileId, profileName, "Passive cloud sync", "Auto-saved from Minecraft Options");
             SyncEngine.PushOutcome outcome = syncEngine.pushOrQueue(
-                    config, secrets, configStore, secretStore, profileStore, keyRegistry, saved
+                    config, secrets, configStore, secretStore, profileStore, keyRegistry, saved,
+                    localPushedSnapshotIds::add
             );
             reloadState();
             if (outcome.synced() && outcome.headSnapshotId() != null) {
                 localPushedSnapshotIds.add(outcome.headSnapshotId());
-                Map<String, String> globalNow = PassiveSyncPlanner.extractGlobalSettings(current, keyRegistry, overrides);
-                updateConfig(config.withLastSyncedGlobalSettings(globalNow).withActiveProfileId(saved.id()));
+                updateConfig(config.withLastSyncedGlobalSettings(globalBeforePush).withActiveProfileId(saved.id()));
             }
+            LOGGER.info(
+                    "Sync push: profile={} snapshotId={} changedKeys={} synced={} conflictsMerged={}",
+                    saved.id(),
+                    outcome.headSnapshotId(),
+                    changedKeys,
+                    outcome.synced(),
+                    outcome.conflictMergeCount()
+            );
         } catch (Exception e) {
-            LOGGER.debug("Passive auto-upload skipped/queued: {}", e.getMessage());
+            LOGGER.warn("Passive auto-upload skipped/queued: {}", e.getMessage());
         }
     }
 
@@ -384,20 +427,40 @@ public final class QloudService {
                 lastEtag = outcome.etag();
             }
             reloadState();
+            if (startupPhase) {
+                initialSyncReady = true;
+            }
             if (outcome.updatedProfiles().isEmpty()) {
+                LOGGER.info("Sync pull: startup={} updated=0 notModified={}", startupPhase, outcome.notModified());
                 return;
             }
             LocalProfile target = selectTargetProfile(outcome.updatedProfiles());
+            String snapshotId = outcome.snapshotIds().get(target.id());
+            Instant remoteCreatedAt = outcome.snapshotCreatedAt().getOrDefault(target.id(), target.updatedAt());
+
+            if (snapshotId != null && localPushedSnapshotIds.contains(snapshotId)) {
+                LOGGER.info(
+                        "Sync pull/apply: profile={} snapshotId={} decision=ignore-own-snapshot",
+                        target.id(),
+                        snapshotId
+                );
+                return;
+            }
             if (!config.autoApplyRemote()) {
                 pendingRemoteUpdate = target;
+                LOGGER.info(
+                        "Sync pull/apply: profile={} snapshotId={} decision=ask-user",
+                        target.id(),
+                        snapshotId
+                );
                 if (onAskApprovalToast != null) {
                     onAskApprovalToast.run();
                 }
                 return;
             }
-            applyIncomingPassiveUpdate(target, startupPhase);
+            applyIncomingPassiveUpdate(target, snapshotId, remoteCreatedAt, startupPhase);
         } catch (Exception e) {
-            LOGGER.debug("Passive pull check failed: {}", e.getMessage());
+            LOGGER.warn("Passive pull check failed: {}", e.getMessage());
         }
     }
 
@@ -418,23 +481,53 @@ public final class QloudService {
         return updated.get(0);
     }
 
-    private synchronized void applyIncomingPassiveUpdate(LocalProfile remoteProfile, boolean startupPhase) throws IOException {
+    private synchronized void applyIncomingPassiveUpdate(
+            LocalProfile remoteProfile,
+            String remoteSnapshotId,
+            Instant remoteCreatedAt,
+            boolean startupPhase
+    ) throws IOException {
         OptionsDocument current = readCurrentOptions();
         ScopeOverrides overrides = ScopeOverrides.of(config.scopeOverrides());
-        PassiveSyncPlanner.PlanResult plan = PassiveSyncPlanner.planRemoteApply(
-                current, remoteProfile.settings(), keyRegistry, overrides, startupPhase
-        );
-
-        if (plan.applyNow().isEmpty() && plan.deferToNextLaunch().isEmpty()) {
-            if (!plan.nextSyncedGlobal().equals(config.lastSyncedGlobalSettings())) {
-                updateConfig(config.withLastSyncedGlobalSettings(plan.nextSyncedGlobal()).withActiveProfileId(remoteProfile.id()));
-            }
+        Map<String, String> remoteGlobal = extractValidGlobal(remoteProfile.settings(), overrides);
+        if (lastOwnPushedGlobalSettings != null
+                && remoteGlobal.equals(lastOwnPushedGlobalSettings)
+                && !config.lastSyncedGlobalSettings().isEmpty()) {
+            LOGGER.info(
+                    "Sync pull/apply: profile={} snapshotId={} decision=ignore-own-content",
+                    remoteProfile.id(),
+                    remoteSnapshotId
+            );
             return;
         }
 
+        PassiveSyncPlanner.PlanResult plan = PassiveSyncPlanner.planRemoteApply(
+                current,
+                config.lastSyncedGlobalSettings(),
+                remoteProfile.settings(),
+                remoteCreatedAt,
+                lastLocalOptionsEditAt,
+                keyRegistry,
+                overrides,
+                startupPhase
+        );
+
+        LOGGER.info(
+                "Sync pull/apply: profile={} snapshotId={} startup={} applied={} deferred={} keptLocal={} conflicts={} (remoteWon={} localWon={})",
+                remoteProfile.id(),
+                remoteSnapshotId,
+                startupPhase,
+                plan.applyNow().size(),
+                plan.deferToNextLaunch().size(),
+                plan.keptLocalChanges().size(),
+                plan.conflictCount(),
+                plan.remoteWonConflicts(),
+                plan.localWonConflicts()
+        );
+
         if (!plan.applyNow().isEmpty()) {
             applyPlannedChanges(current, plan.applyNow(), plan.nextSyncedGlobal(), "Auto-sync before applying " + remoteProfile.name());
-        } else {
+        } else if (!plan.nextSyncedGlobal().equals(config.lastSyncedGlobalSettings())) {
             updateConfig(config.withLastSyncedGlobalSettings(plan.nextSyncedGlobal()));
         }
 
@@ -448,6 +541,10 @@ public final class QloudService {
             updateConfig(config.withActiveProfileId(remoteProfile.id()));
         }
 
+        if (!plan.keptLocalChanges().isEmpty()) {
+            scheduleDebouncedAutoUpload();
+        }
+
         int nowCount = plan.applyNow().size();
         int deferredCount = plan.deferToNextLaunch().size();
         if (nowCount > 0) {
@@ -456,7 +553,7 @@ public final class QloudService {
                 msg += " (+" + deferredCount + " on next launch)";
             }
             notifyPassiveToast(msg);
-        } else {
+        } else if (deferredCount > 0) {
             notifyPassiveToast("Queued " + deferredCount + " setting" + (deferredCount == 1 ? "" : "s") + " for next launch");
         }
     }
@@ -509,10 +606,12 @@ public final class QloudService {
             LocalProfile saved = captureSnapshotInternal(profileId, profileName, "Passive cloud sync", "Undid auto-sync");
             syncEngine.scheduleProfilePush(
                     configStore, secretStore, profileStore, keyRegistry, saved,
+                    localPushedSnapshotIds::add,
                     outcome -> {
                         if (outcome.headSnapshotId() != null) {
                             localPushedSnapshotIds.add(outcome.headSnapshotId());
                         }
+                        LOGGER.info("Sync push (undo): profile={} snapshotId={} synced={}", saved.id(), outcome.headSnapshotId(), outcome.synced());
                         try {
                             reloadState();
                         } catch (IOException ignored) {
@@ -565,16 +664,25 @@ public final class QloudService {
         updateConfig(config.withActiveProfileId(saved.id()).withLastSyncedGlobalSettings(globalNow));
 
         if (config.isTrusted()) {
+            lastOwnPushedGlobalSettings = globalNow;
             syncEngine.scheduleProfilePush(
                     configStore,
                     secretStore,
                     profileStore,
                     keyRegistry,
                     saved,
+                    localPushedSnapshotIds::add,
                     outcome -> {
                         if (outcome.headSnapshotId() != null) {
                             localPushedSnapshotIds.add(outcome.headSnapshotId());
                         }
+                        LOGGER.info(
+                                "Sync push (manual): profile={} snapshotId={} synced={} conflictsMerged={}",
+                                saved.id(),
+                                outcome.headSnapshotId(),
+                                outcome.synced(),
+                                outcome.conflictMergeCount()
+                        );
                         try {
                             reloadState();
                         } catch (IOException ignored) {
@@ -873,24 +981,34 @@ public final class QloudService {
 
                 // Create and upload the default "My Settings" synced set automatically for 1-click setup (§3).
                 OptionsDocument current = readCurrentOptions();
+                ScopeOverrides overrides = ScopeOverrides.of(config.scopeOverrides());
+                Map<String, String> globalNow = PassiveSyncPlanner.extractGlobalSettings(current, keyRegistry, overrides);
+                lastOwnPushedGlobalSettings = globalNow;
+                initialSyncReady = true;
                 LocalProfile baseline = captureSnapshotInternal(
                         DEFAULT_PROFILE_ID, DEFAULT_PROFILE_NAME, "Passive cloud sync baseline", "Enabled Qloud Sync"
                 );
                 SyncEngine.PushOutcome outcome = syncEngine.pushOrQueue(
-                        config, secrets, configStore, secretStore, profileStore, keyRegistry, baseline
+                        config, secrets, configStore, secretStore, profileStore, keyRegistry, baseline,
+                        localPushedSnapshotIds::add
                 );
                 reloadState();
                 if (outcome.headSnapshotId() != null) {
                     localPushedSnapshotIds.add(outcome.headSnapshotId());
                 }
-                Map<String, String> globalNow = PassiveSyncPlanner.extractGlobalSettings(
-                        current, keyRegistry, ScopeOverrides.of(config.scopeOverrides())
+                LOGGER.info(
+                        "Sync push (initial): profile={} snapshotId={} keys={} synced={}",
+                        baseline.id(),
+                        outcome.headSnapshotId(),
+                        globalNow.size(),
+                        outcome.synced()
                 );
                 updateConfig(config.withLastSyncedGlobalSettings(globalNow).withActiveProfileId(baseline.id()));
                 return new LinkOutcome(false, recoveryKey, fingerprint);
                 }
 
                 // Existing account -> pending approval (discard temporary vault key)
+                initialSyncReady = false;
                 updateSecrets(ignored -> new DeviceSecrets(null, privB64, pubB64, tokens.deviceToken(), tokens.refreshToken())
                         .withIdentity(tokens.deviceId(), config.deviceName(), tokens.uuid(), tokens.username(), "pending"));
                 updateConfig(config.withCloudAccount(
@@ -1108,6 +1226,39 @@ public final class QloudService {
             }
         }
         return target;
+    }
+
+    private Map<String, String> extractValidGlobal(Map<String, String> settings, ScopeOverrides overrides) {
+        Map<String, String> out = new java.util.TreeMap<>();
+        if (settings == null) {
+            return out;
+        }
+        for (Map.Entry<String, String> e : settings.entrySet()) {
+            if (keyRegistry.effectiveScope(e.getKey(), overrides) == SettingScope.GLOBAL
+                    && keyRegistry.validate(e.getKey(), e.getValue()).valid()) {
+                out.put(e.getKey(), e.getValue());
+            }
+        }
+        return out;
+    }
+
+    private static int countChangedKeys(Map<String, String> before, Map<String, String> after) {
+        Set<String> keys = new TreeSet<>();
+        if (before != null) {
+            keys.addAll(before.keySet());
+        }
+        if (after != null) {
+            keys.addAll(after.keySet());
+        }
+        int changed = 0;
+        for (String key : keys) {
+            String prev = before != null ? before.get(key) : null;
+            String curr = after != null ? after.get(key) : null;
+            if (!Objects.equals(prev, curr)) {
+                changed++;
+            }
+        }
+        return changed;
     }
 
     public void shutdown() {

@@ -68,7 +68,7 @@
     "renderDistance": { "scope": "per_device", "type": "integer", "min": 2, "max": 32, "applyMode": "live" },
     "simulationDistance": { "scope": "per_device", "type": "integer", "min": 5, "max": 32, "applyMode": "live" },
     "entityDistanceScaling": { "scope": "per_device", "type": "double", "min": 0.5, "max": 5.0, "applyMode": "live" },
-    "guiScale": { "scope": "global", "type": "integer", "min": 0, "max": 10, "applyMode": "live" },
+    "guiScale": { "scope": "per_device", "type": "integer", "min": 0, "max": 10, "applyMode": "live" },
     "particles": { "scope": "per_device", "type": "integer", "min": 0, "max": 2, "applyMode": "live" },
     "maxFps": { "scope": "per_device", "type": "integer", "min": 10, "max": 260, "applyMode": "live" },
     "inactivityFpsLimit": {
