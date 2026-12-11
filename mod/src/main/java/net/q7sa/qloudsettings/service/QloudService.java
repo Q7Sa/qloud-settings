@@ -88,13 +88,14 @@ public final class QloudService {
     private DeviceSecrets secrets;
     private QloudApiClient.SseHandle sseHandle;
     private ScheduledFuture<?> pendingAutoUpload;
+    private ScheduledFuture<?> pendingInitialPullRetry;
     private volatile String lastEtag;
     private volatile LocalProfile pendingRemoteUpdate;
     private volatile DeviceListItem pendingJoinDevice;
     private volatile boolean applyingRemoteSettings;
     private volatile boolean initialSyncReady;
-    private volatile Instant lastLocalOptionsEditAt;
-    private volatile Map<String, String> lastOwnPushedGlobalSettings;
+    private volatile boolean initialPullWarned;
+    private volatile int initialPullRetryDelaySec = 10;
     private volatile LocalBackupStore.BackupEntry lastAutoSyncBackup;
     private volatile Consumer<String> passiveToastCallback;
     private volatile Consumer<DeviceListItem> pendingDeviceCallback;
@@ -263,7 +264,7 @@ public final class QloudService {
                         if (isOwn) {
                             return;
                         }
-                        pullAndHandleUpdates(false, onRemoteProfileUpdated);
+                        pullAndHandleUpdates(!initialSyncReady, onRemoteProfileUpdated);
                     } else if ("device.pending".equals(evt.type())
                             && evt.deviceId() != null
                             && evt.x25519PubB64() != null
@@ -350,13 +351,17 @@ public final class QloudService {
     /**
      * Hooked from {@code OptionsMixin} after {@code Options#save} writes {@code options.txt}.
      * Ignores writes triggered by Qloud itself or startup defaults before initial pull finishes,
-     * and records {@code lastLocalOptionsEditAt} for 3-way conflict resolution.
+     * and persists {@code lastLocalOptionsEditAt} in {@link ClientConfig} for restart-safe 3-way merge.
      */
     public void onGameOptionsSaved() {
         if (applyingRemoteSettings || !config.isTrusted() || !initialSyncReady) {
             return;
         }
-        lastLocalOptionsEditAt = Instant.now();
+        try {
+            updateConfig(config.withLastLocalOptionsEditAt(Instant.now()));
+        } catch (IOException e) {
+            LOGGER.debug("Failed to persist lastLocalOptionsEditAt: {}", e.getMessage());
+        }
         scheduleDebouncedAutoUpload();
     }
 
@@ -370,6 +375,34 @@ public final class QloudService {
                     AUTO_UPLOAD_DEBOUNCE_MS,
                     TimeUnit.MILLISECONDS
             );
+        }
+    }
+
+    private void scheduleInitialPullRetry(Runnable onAskApprovalToast) {
+        synchronized (this) {
+            if (initialSyncReady || pendingInitialPullRetry != null) {
+                return;
+            }
+            int delay = initialPullRetryDelaySec;
+            initialPullRetryDelaySec = Math.min(60, initialPullRetryDelaySec * 2);
+            pendingInitialPullRetry = autoSaveScheduler.schedule(() -> {
+                synchronized (this) {
+                    pendingInitialPullRetry = null;
+                }
+                if (config.isTrusted() && !initialSyncReady) {
+                    pullAndHandleUpdates(true, onAskApprovalToast);
+                }
+            }, delay, TimeUnit.SECONDS);
+        }
+    }
+
+    private void cancelInitialPullRetry() {
+        synchronized (this) {
+            if (pendingInitialPullRetry != null) {
+                pendingInitialPullRetry.cancel(false);
+                pendingInitialPullRetry = null;
+            }
+            initialPullRetryDelaySec = 10;
         }
     }
 
@@ -393,7 +426,6 @@ public final class QloudService {
 
             Map<String, String> globalBeforePush = PassiveSyncPlanner.extractGlobalSettings(current, keyRegistry, overrides);
             int changedKeys = countChangedKeys(config.lastSyncedGlobalSettings(), globalBeforePush);
-            lastOwnPushedGlobalSettings = globalBeforePush;
 
             LocalProfile saved = captureSnapshotInternal(profileId, profileName, "Passive cloud sync", "Auto-saved from Minecraft Options");
             SyncEngine.PushOutcome outcome = syncEngine.pushOrQueue(
@@ -403,7 +435,9 @@ public final class QloudService {
             reloadState();
             if (outcome.synced() && outcome.headSnapshotId() != null) {
                 localPushedSnapshotIds.add(outcome.headSnapshotId());
-                updateConfig(config.withLastSyncedGlobalSettings(globalBeforePush).withActiveProfileId(saved.id()));
+                updateConfig(config.withLastSyncedGlobalSettings(globalBeforePush)
+                        .withActiveProfileId(saved.id())
+                        .withLastLocalOptionsEditAt(null));
             }
             LOGGER.info(
                     "Sync push: profile={} snapshotId={} changedKeys={} synced={} conflictsMerged={}",
@@ -427,9 +461,14 @@ public final class QloudService {
                 lastEtag = outcome.etag();
             }
             reloadState();
-            if (startupPhase) {
-                initialSyncReady = true;
+            boolean unlockedThisPull = !initialSyncReady;
+            initialSyncReady = true;
+            initialPullWarned = false;
+            cancelInitialPullRetry();
+            if (unlockedThisPull) {
+                LOGGER.info("Initial sync pull succeeded; passive uploads enabled.");
             }
+
             if (outcome.updatedProfiles().isEmpty()) {
                 LOGGER.info("Sync pull: startup={} updated=0 notModified={}", startupPhase, outcome.notModified());
                 return;
@@ -460,7 +499,15 @@ public final class QloudService {
             }
             applyIncomingPassiveUpdate(target, snapshotId, remoteCreatedAt, startupPhase);
         } catch (Exception e) {
-            LOGGER.warn("Passive pull check failed: {}", e.getMessage());
+            if (startupPhase && !initialSyncReady) {
+                if (!initialPullWarned) {
+                    initialPullWarned = true;
+                    LOGGER.warn("Initial sync pull failed; uploads paused until it succeeds: {}", e.getMessage());
+                }
+                scheduleInitialPullRetry(onAskApprovalToast);
+            } else {
+                LOGGER.warn("Passive pull check failed: {}", e.getMessage());
+            }
         }
     }
 
@@ -490,11 +537,10 @@ public final class QloudService {
         OptionsDocument current = readCurrentOptions();
         ScopeOverrides overrides = ScopeOverrides.of(config.scopeOverrides());
         Map<String, String> remoteGlobal = extractValidGlobal(remoteProfile.settings(), overrides);
-        if (lastOwnPushedGlobalSettings != null
-                && remoteGlobal.equals(lastOwnPushedGlobalSettings)
-                && !config.lastSyncedGlobalSettings().isEmpty()) {
+        Map<String, String> currentGlobal = PassiveSyncPlanner.extractGlobalSettings(current, keyRegistry, overrides);
+        if (remoteGlobal.equals(currentGlobal) && remoteGlobal.equals(config.lastSyncedGlobalSettings())) {
             LOGGER.info(
-                    "Sync pull/apply: profile={} snapshotId={} decision=ignore-own-content",
+                    "Sync pull/apply: profile={} snapshotId={} decision=already-synced",
                     remoteProfile.id(),
                     remoteSnapshotId
             );
@@ -506,7 +552,7 @@ public final class QloudService {
                 config.lastSyncedGlobalSettings(),
                 remoteProfile.settings(),
                 remoteCreatedAt,
-                lastLocalOptionsEditAt,
+                config.lastLocalOptionsEditAt(),
                 keyRegistry,
                 overrides,
                 startupPhase
@@ -543,6 +589,8 @@ public final class QloudService {
 
         if (!plan.keptLocalChanges().isEmpty()) {
             scheduleDebouncedAutoUpload();
+        } else if (config.lastLocalOptionsEditAt() != null) {
+            updateConfig(config.withLastLocalOptionsEditAt(null));
         }
 
         int nowCount = plan.applyNow().size();
@@ -614,6 +662,9 @@ public final class QloudService {
                         LOGGER.info("Sync push (undo): profile={} snapshotId={} synced={}", saved.id(), outcome.headSnapshotId(), outcome.synced());
                         try {
                             reloadState();
+                            if (outcome.synced()) {
+                                updateConfig(config.withLastLocalOptionsEditAt(null));
+                            }
                         } catch (IOException ignored) {
                         }
                     },
@@ -664,7 +715,6 @@ public final class QloudService {
         updateConfig(config.withActiveProfileId(saved.id()).withLastSyncedGlobalSettings(globalNow));
 
         if (config.isTrusted()) {
-            lastOwnPushedGlobalSettings = globalNow;
             syncEngine.scheduleProfilePush(
                     configStore,
                     secretStore,
@@ -685,6 +735,9 @@ public final class QloudService {
                         );
                         try {
                             reloadState();
+                            if (outcome.synced()) {
+                                updateConfig(config.withLastLocalOptionsEditAt(null));
+                            }
                         } catch (IOException ignored) {
                         }
                     },
@@ -983,7 +1036,6 @@ public final class QloudService {
                 OptionsDocument current = readCurrentOptions();
                 ScopeOverrides overrides = ScopeOverrides.of(config.scopeOverrides());
                 Map<String, String> globalNow = PassiveSyncPlanner.extractGlobalSettings(current, keyRegistry, overrides);
-                lastOwnPushedGlobalSettings = globalNow;
                 initialSyncReady = true;
                 LocalProfile baseline = captureSnapshotInternal(
                         DEFAULT_PROFILE_ID, DEFAULT_PROFILE_NAME, "Passive cloud sync baseline", "Enabled Qloud Sync"
@@ -1003,7 +1055,9 @@ public final class QloudService {
                         globalNow.size(),
                         outcome.synced()
                 );
-                updateConfig(config.withLastSyncedGlobalSettings(globalNow).withActiveProfileId(baseline.id()));
+                updateConfig(config.withLastSyncedGlobalSettings(globalNow)
+                        .withActiveProfileId(baseline.id())
+                        .withLastLocalOptionsEditAt(null));
                 return new LinkOutcome(false, recoveryKey, fingerprint);
                 }
 

@@ -2,6 +2,7 @@
   "qloudsettings.name": "Qloud Settings",
   "qloudsettings.description": "End-to-end encrypted, per-key scoped Minecraft settings sync.",
   "qloudsettings.options_button": "Qloud Settings...",
+  "qloudsettings.options_button.short": "Qloud",
   "qloudsettings.common.back": "Back",
   "qloudsettings.common.close": "Close",
   "qloudsettings.first_launch.title": "Welcome to Qloud Settings",

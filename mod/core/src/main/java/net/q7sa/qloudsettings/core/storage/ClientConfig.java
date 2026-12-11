@@ -2,6 +2,7 @@ package net.q7sa.qloudsettings.core.storage;
 
 import net.q7sa.qloudsettings.core.registry.SettingScope;
 
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -29,7 +30,8 @@ public record ClientConfig(
         Map<String, String> remoteHeads,
         boolean autoApplyRemote,
         Map<String, String> lastSyncedGlobalSettings,
-        Map<String, String> queuedLaunchSettings
+        Map<String, String> queuedLaunchSettings,
+        Instant lastLocalOptionsEditAt
 ) {
     public ClientConfig {
         enabledModIds = enabledModIds == null ? Set.of() : Set.copyOf(enabledModIds);
@@ -54,13 +56,41 @@ public record ClientConfig(
             String deviceName,
             String linkedAccountUuid,
             String linkedAccountName,
+            Map<String, String> remoteHeads,
+            boolean autoApplyRemote,
+            Map<String, String> lastSyncedGlobalSettings,
+            Map<String, String> queuedLaunchSettings
+    ) {
+        this(
+                firstLaunchCompleted, activeProfileId, cloudLinked, deviceTrust, customServerUrl, modConfigSyncEnabled,
+                enabledModIds, scopeOverrides, lastManifestSerial, cachedManifestJson,
+                deviceId, deviceName, linkedAccountUuid, linkedAccountName, remoteHeads,
+                autoApplyRemote, lastSyncedGlobalSettings, queuedLaunchSettings, null
+        );
+    }
+
+    public ClientConfig(
+            boolean firstLaunchCompleted,
+            String activeProfileId,
+            boolean cloudLinked,
+            String deviceTrust,
+            String customServerUrl,
+            boolean modConfigSyncEnabled,
+            Set<String> enabledModIds,
+            Map<String, SettingScope> scopeOverrides,
+            long lastManifestSerial,
+            String cachedManifestJson,
+            String deviceId,
+            String deviceName,
+            String linkedAccountUuid,
+            String linkedAccountName,
             Map<String, String> remoteHeads
     ) {
         this(
                 firstLaunchCompleted, activeProfileId, cloudLinked, deviceTrust, customServerUrl, modConfigSyncEnabled,
                 enabledModIds, scopeOverrides, lastManifestSerial, cachedManifestJson,
                 deviceId, deviceName, linkedAccountUuid, linkedAccountName, remoteHeads,
-                true, Map.of(), Map.of()
+                true, Map.of(), Map.of(), null
         );
     }
 
@@ -83,7 +113,8 @@ public record ClientConfig(
                 Map.of(),
                 true,
                 Map.of(),
-                Map.of()
+                Map.of(),
+                null
         );
     }
 
@@ -100,7 +131,7 @@ public record ClientConfig(
                 completed, activeProfileId, cloudLinked, deviceTrust, customServerUrl, modConfigSyncEnabled,
                 enabledModIds, scopeOverrides, lastManifestSerial, cachedManifestJson,
                 deviceId, deviceName, linkedAccountUuid, linkedAccountName, remoteHeads,
-                autoApplyRemote, lastSyncedGlobalSettings, queuedLaunchSettings
+                autoApplyRemote, lastSyncedGlobalSettings, queuedLaunchSettings, lastLocalOptionsEditAt
         );
     }
 
@@ -109,7 +140,7 @@ public record ClientConfig(
                 firstLaunchCompleted, newActiveProfileId, cloudLinked, deviceTrust, customServerUrl, modConfigSyncEnabled,
                 enabledModIds, scopeOverrides, lastManifestSerial, cachedManifestJson,
                 deviceId, deviceName, linkedAccountUuid, linkedAccountName, remoteHeads,
-                autoApplyRemote, lastSyncedGlobalSettings, queuedLaunchSettings
+                autoApplyRemote, lastSyncedGlobalSettings, queuedLaunchSettings, lastLocalOptionsEditAt
         );
     }
 
@@ -118,7 +149,7 @@ public record ClientConfig(
                 firstLaunchCompleted, activeProfileId, cloudLinked, deviceTrust, customServerUrl, enabled,
                 enabledModIds, scopeOverrides, lastManifestSerial, cachedManifestJson,
                 deviceId, deviceName, linkedAccountUuid, linkedAccountName, remoteHeads,
-                autoApplyRemote, lastSyncedGlobalSettings, queuedLaunchSettings
+                autoApplyRemote, lastSyncedGlobalSettings, queuedLaunchSettings, lastLocalOptionsEditAt
         );
     }
 
@@ -127,7 +158,7 @@ public record ClientConfig(
                 firstLaunchCompleted, activeProfileId, cloudLinked, deviceTrust, customServerUrl, modConfigSyncEnabled,
                 newEnabledModIds, scopeOverrides, lastManifestSerial, cachedManifestJson,
                 deviceId, deviceName, linkedAccountUuid, linkedAccountName, remoteHeads,
-                autoApplyRemote, lastSyncedGlobalSettings, queuedLaunchSettings
+                autoApplyRemote, lastSyncedGlobalSettings, queuedLaunchSettings, lastLocalOptionsEditAt
         );
     }
 
@@ -137,7 +168,7 @@ public record ClientConfig(
                 newCustomServerUrl == null ? "" : newCustomServerUrl.trim(),
                 modConfigSyncEnabled, enabledModIds, scopeOverrides, lastManifestSerial, cachedManifestJson,
                 deviceId, deviceName, linkedAccountUuid, linkedAccountName, remoteHeads,
-                autoApplyRemote, lastSyncedGlobalSettings, queuedLaunchSettings
+                autoApplyRemote, lastSyncedGlobalSettings, queuedLaunchSettings, lastLocalOptionsEditAt
         );
     }
 
@@ -146,7 +177,7 @@ public record ClientConfig(
                 firstLaunchCompleted, activeProfileId, cloudLinked, deviceTrust, customServerUrl, modConfigSyncEnabled,
                 enabledModIds, scopeOverrides, serial, rawJson,
                 deviceId, deviceName, linkedAccountUuid, linkedAccountName, remoteHeads,
-                autoApplyRemote, lastSyncedGlobalSettings, queuedLaunchSettings
+                autoApplyRemote, lastSyncedGlobalSettings, queuedLaunchSettings, lastLocalOptionsEditAt
         );
     }
 
@@ -162,7 +193,7 @@ public record ClientConfig(
                 firstLaunchCompleted, activeProfileId, linked, newDeviceTrust, customServerUrl, modConfigSyncEnabled,
                 enabledModIds, scopeOverrides, lastManifestSerial, cachedManifestJson,
                 newDeviceId, newDeviceName, uuid, username, remoteHeads,
-                autoApplyRemote, lastSyncedGlobalSettings, queuedLaunchSettings
+                autoApplyRemote, lastSyncedGlobalSettings, queuedLaunchSettings, lastLocalOptionsEditAt
         );
     }
 
@@ -171,7 +202,7 @@ public record ClientConfig(
                 firstLaunchCompleted, activeProfileId, cloudLinked, newDeviceTrust, customServerUrl, modConfigSyncEnabled,
                 enabledModIds, scopeOverrides, lastManifestSerial, cachedManifestJson,
                 deviceId, deviceName, linkedAccountUuid, linkedAccountName, remoteHeads,
-                autoApplyRemote, lastSyncedGlobalSettings, queuedLaunchSettings
+                autoApplyRemote, lastSyncedGlobalSettings, queuedLaunchSettings, lastLocalOptionsEditAt
         );
     }
 
@@ -186,7 +217,7 @@ public record ClientConfig(
                 firstLaunchCompleted, activeProfileId, cloudLinked, deviceTrust, customServerUrl, modConfigSyncEnabled,
                 enabledModIds, scopeOverrides, lastManifestSerial, cachedManifestJson,
                 deviceId, deviceName, linkedAccountUuid, linkedAccountName, next,
-                autoApplyRemote, lastSyncedGlobalSettings, queuedLaunchSettings
+                autoApplyRemote, lastSyncedGlobalSettings, queuedLaunchSettings, lastLocalOptionsEditAt
         );
     }
 
@@ -195,7 +226,7 @@ public record ClientConfig(
                 firstLaunchCompleted, activeProfileId, cloudLinked, deviceTrust, customServerUrl, modConfigSyncEnabled,
                 enabledModIds, scopeOverrides, lastManifestSerial, cachedManifestJson,
                 deviceId, deviceName, linkedAccountUuid, linkedAccountName, remoteHeads,
-                enabled, lastSyncedGlobalSettings, queuedLaunchSettings
+                enabled, lastSyncedGlobalSettings, queuedLaunchSettings, lastLocalOptionsEditAt
         );
     }
 
@@ -204,7 +235,7 @@ public record ClientConfig(
                 firstLaunchCompleted, activeProfileId, cloudLinked, deviceTrust, customServerUrl, modConfigSyncEnabled,
                 enabledModIds, scopeOverrides, lastManifestSerial, cachedManifestJson,
                 deviceId, deviceName, linkedAccountUuid, linkedAccountName, remoteHeads,
-                autoApplyRemote, synced, queuedLaunchSettings
+                autoApplyRemote, synced, queuedLaunchSettings, lastLocalOptionsEditAt
         );
     }
 
@@ -213,7 +244,16 @@ public record ClientConfig(
                 firstLaunchCompleted, activeProfileId, cloudLinked, deviceTrust, customServerUrl, modConfigSyncEnabled,
                 enabledModIds, scopeOverrides, lastManifestSerial, cachedManifestJson,
                 deviceId, deviceName, linkedAccountUuid, linkedAccountName, remoteHeads,
-                autoApplyRemote, lastSyncedGlobalSettings, queued
+                autoApplyRemote, lastSyncedGlobalSettings, queued, lastLocalOptionsEditAt
+        );
+    }
+
+    public ClientConfig withLastLocalOptionsEditAt(Instant editedAt) {
+        return new ClientConfig(
+                firstLaunchCompleted, activeProfileId, cloudLinked, deviceTrust, customServerUrl, modConfigSyncEnabled,
+                enabledModIds, scopeOverrides, lastManifestSerial, cachedManifestJson,
+                deviceId, deviceName, linkedAccountUuid, linkedAccountName, remoteHeads,
+                autoApplyRemote, lastSyncedGlobalSettings, queuedLaunchSettings, editedAt
         );
     }
 }

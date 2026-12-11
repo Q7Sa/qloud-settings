@@ -110,4 +110,21 @@ class StorageAndBackupTest {
         assertTrue(Files.exists(dir.resolve("my-legacy-pack.json")));
         assertEquals("0.2", store.getProfile("My.Legacy.Pack").orElseThrow().settings().get("fov"));
     }
+
+    @Test
+    void clientConfigPersistsAndClearsLastLocalOptionsEditAt() throws IOException {
+        ClientConfigStore cfgStore = ClientConfigStore.forGameDir(tempDir);
+        java.time.Instant editTs = java.time.Instant.parse("2026-12-12T00:45:12.123Z");
+        ClientConfig saved = ClientConfig.defaults()
+                .withLastSyncedGlobalSettings(Map.of("fov", "0.35"))
+                .withLastLocalOptionsEditAt(editTs);
+        cfgStore.save(saved);
+
+        ClientConfig loaded = cfgStore.load();
+        assertEquals(editTs, loaded.lastLocalOptionsEditAt());
+        assertEquals(Map.of("fov", "0.35"), loaded.lastSyncedGlobalSettings());
+
+        cfgStore.save(loaded.withLastLocalOptionsEditAt(null));
+        assertNull(cfgStore.load().lastLocalOptionsEditAt());
+    }
 }

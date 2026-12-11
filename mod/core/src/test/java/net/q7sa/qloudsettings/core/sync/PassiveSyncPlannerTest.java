@@ -135,6 +135,30 @@ class PassiveSyncPlannerTest {
     }
 
     @Test
+    void toggleBackAndForthConvergesToRemoteStateWithoutDroppingRevert() throws IOException {
+        KeyRegistry registry = KeyRegistry.loadDefault();
+
+        // Step 1: A pushed music=1.0
+        // Step 2: B sets music=0.0 and pushes; A applies music=0.0 so A's base & current are now music=0.0
+        OptionsDocument aAfterStep2 = OptionsParser.parse("soundCategory_music:0.0\nfov:0.35\n");
+        Map<String, String> aBaseAfterStep2 = PassiveSyncPlanner.extractGlobalSettings(
+                aAfterStep2, registry, ScopeOverrides.empty()
+        );
+
+        // Step 3: B toggles music back to 1.0 (which matches what A originally pushed in step 1!) and pushes
+        Map<String, String> bStep3Remote = Map.of("soundCategory_music", "1.0", "fov", "0.35");
+        PassiveSyncPlanner.PlanResult plan = PassiveSyncPlanner.planRemoteApply(
+                aAfterStep2, aBaseAfterStep2, bStep3Remote,
+                Instant.parse("2026-12-12T00:02:00Z"), null,
+                registry, ScopeOverrides.empty(), false
+        );
+
+        // A must apply music=1.0 cleanly instead of skipping it as "own content"
+        assertEquals(Map.of("soundCategory_music", "1.0"), plan.applyNow());
+        assertEquals("1.0", plan.nextSyncedGlobal().get("soundCategory_music"));
+    }
+
+    @Test
     void echoLoopGuardSuppressesUploadWhenSyncedGlobalKeysMatch() throws IOException {
         KeyRegistry registry = KeyRegistry.loadDefault();
         OptionsDocument applied = OptionsParser.parse("""

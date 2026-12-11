@@ -83,7 +83,7 @@ public final class QloudSettingsClient implements ClientModInitializer {
                         scaledWidth, scaledHeight, existing, 114, 72, 20
                 );
                 Component label = placed.compact()
-                        ? Component.literal("Qloud")
+                        ? Component.translatable("qloudsettings.options_button.short")
                         : Component.translatable("qloudsettings.options_button");
                 McCompat.addWidgetToScreen(
                         screen,

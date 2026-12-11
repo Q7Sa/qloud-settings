@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -66,6 +67,7 @@ public final class ClientConfigStore {
         boolean autoApplyRemote = !root.containsKey("autoApplyRemote") || Boolean.TRUE.equals(root.get("autoApplyRemote"));
         Map<String, String> lastSyncedGlobal = readStringMap(root.get("lastSyncedGlobalSettings"));
         Map<String, String> queuedLaunch = readStringMap(root.get("queuedLaunchSettings"));
+        Instant lastLocalEdit = parseInstantOrNull(asString(root.get("lastLocalOptionsEditAt")));
 
         long lastSerial = root.get("lastManifestSerial") instanceof Number n ? n.longValue() : 0L;
         ClientConfig config = new ClientConfig(
@@ -86,7 +88,8 @@ public final class ClientConfigStore {
                 remoteHeads,
                 autoApplyRemote,
                 lastSyncedGlobal,
-                queuedLaunch
+                queuedLaunch,
+                lastLocalEdit
         );
 
         // One-time migration: strip any legacy inline secrets from config/ into SecretStore.
@@ -133,6 +136,9 @@ public final class ClientConfigStore {
         root.put("autoApplyRemote", config.autoApplyRemote());
         root.put("lastSyncedGlobalSettings", config.lastSyncedGlobalSettings());
         root.put("queuedLaunchSettings", config.queuedLaunchSettings());
+        if (config.lastLocalOptionsEditAt() != null) {
+            root.put("lastLocalOptionsEditAt", config.lastLocalOptionsEditAt().toString());
+        }
 
         AtomicFileWriter.writeString(configFile, MiniJson.stringify(root));
     }
@@ -157,5 +163,16 @@ public final class ClientConfigStore {
 
     private static String asString(Object raw) {
         return raw instanceof String s ? s : null;
+    }
+
+    private static Instant parseInstantOrNull(String iso) {
+        if (iso == null || iso.isBlank()) {
+            return null;
+        }
+        try {
+            return Instant.parse(iso);
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 }
