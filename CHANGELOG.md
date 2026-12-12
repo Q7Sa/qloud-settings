@@ -2,6 +2,14 @@
 
 Mod versions only (`mod/gradle.properties` → `mod_version`). Every build handed to anyone gets a new version here first. `-dev` = pre-release test build.
 
+## 0.2.0-dev (2026-12-12)
+
+- **Changed:** the single "Sync now" button is replaced by two clearer buttons next to "Qloud Settings..." on the Options screen:
+  - **↑ Push** uploads this PC's settings to the cloud now.
+  - **↓ Pull** gets the newest settings from the cloud now. Changes you haven't uploaded yet are kept and uploaded afterwards.
+  
+  Each shows a tooltip and a toast saying what happened. On a fresh instance, Push gets your cloud settings first, so it never overwrites the cloud with default settings.
+
 ## 0.1.1-dev (2026-12-12)
 
 - **Fixed:** the game never finished loading on a player's first launch with the mod on MC 26.2+. The welcome screen opened while Minecraft was still starting.

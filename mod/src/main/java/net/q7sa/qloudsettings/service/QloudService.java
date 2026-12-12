@@ -88,6 +88,9 @@ public final class QloudService {
     /** What a manual "Sync now" did, so the UI can show one clear toast. */
     public enum SyncNowResult { NOT_LINKED, BUSY, UP_TO_DATE, DOWNLOADED, UPLOADED, OFFLINE }
 
+    /** Manual one-click actions on the Options screen. */
+    public enum SyncAction { PUSH, PULL }
+
     private enum PullResult { FAILED, NO_CHANGES, HANDLED }
 
     private enum UploadResult { NOTHING, UPLOADED, NOT_SENT }
@@ -467,11 +470,16 @@ public final class QloudService {
     }
 
     /**
-     * Manual one-click sync (Options-screen button): pull + 3-way merge first, then upload local edits.
-     * Runs on the same single thread as passive uploads so the two never race; extra clicks while one
-     * is running return {@link SyncNowResult#BUSY}.
+     * Manual one-click Push / Pull (Options-screen buttons). Both run on the single passive-upload
+     * thread so they never race automatic uploads; extra clicks while one runs return BUSY.
+     * <ul>
+     *   <li>PULL: fetch the newest cloud snapshot and 3-way merge it in (unsent local edits are kept
+     *       and uploaded afterwards, exactly like passive sync).</li>
+     *   <li>PUSH: upload this PC's settings now. If this instance hasn't completed its first pull yet,
+     *       pull first so fresh defaults can never overwrite the cloud.</li>
+     * </ul>
      */
-    public CompletableFuture<SyncNowResult> syncNowAsync(Runnable onAskApprovalToast) {
+    public CompletableFuture<SyncNowResult> syncNowAsync(SyncAction action, Runnable onAskApprovalToast) {
         if (!config.isTrusted()) {
             return CompletableFuture.completedFuture(SyncNowResult.NOT_LINKED);
         }
@@ -482,33 +490,13 @@ public final class QloudService {
         try {
             autoSaveScheduler.execute(() -> {
                 try {
-                    synchronized (this) {
-                        if (pendingAutoUpload != null) {
-                            pendingAutoUpload.cancel(false);
-                            pendingAutoUpload = null;
-                        }
-                    }
-                    lastEtag = null;
-                    PullResult pull = pullAndHandleUpdates(!initialSyncReady, onAskApprovalToast);
-                    if (pull == PullResult.FAILED) {
-                        result.complete(SyncNowResult.OFFLINE);
-                        return;
-                    }
-                    UploadResult upload = uploadIfEdited();
-                    SyncNowResult out;
-                    if (upload == UploadResult.UPLOADED) {
-                        out = SyncNowResult.UPLOADED;
-                    } else if (upload == UploadResult.NOT_SENT) {
-                        out = SyncNowResult.OFFLINE;
-                    } else if (pull == PullResult.HANDLED) {
-                        out = SyncNowResult.DOWNLOADED;
-                    } else {
-                        out = SyncNowResult.UP_TO_DATE;
-                    }
-                    LOGGER.info("Sync now (manual): pull={} upload={} result={}", pull, upload, out);
+                    SyncNowResult out = action == SyncAction.PULL
+                            ? runManualPull(onAskApprovalToast)
+                            : runManualPush(onAskApprovalToast);
+                    LOGGER.info("Manual {}: result={}", action, out);
                     result.complete(out);
                 } catch (Throwable t) {
-                    LOGGER.warn("Sync now failed: {}", t.getMessage());
+                    LOGGER.warn("Manual {} failed: {}", action, t.getMessage());
                     result.complete(SyncNowResult.OFFLINE);
                 } finally {
                     syncNowRunning.set(false);
@@ -519,6 +507,38 @@ public final class QloudService {
             result.complete(SyncNowResult.OFFLINE);
         }
         return result;
+    }
+
+    private SyncNowResult runManualPull(Runnable onAskApprovalToast) {
+        // Don't cancel a pending debounced upload here: if nothing new is in the cloud,
+        // the player's fresh edits must still go up.
+        lastEtag = null;
+        PullResult pull = pullAndHandleUpdates(!initialSyncReady, onAskApprovalToast);
+        return switch (pull) {
+            case FAILED -> SyncNowResult.OFFLINE;
+            case HANDLED -> SyncNowResult.DOWNLOADED;
+            case NO_CHANGES -> SyncNowResult.UP_TO_DATE;
+        };
+    }
+
+    private SyncNowResult runManualPush(Runnable onAskApprovalToast) {
+        synchronized (this) {
+            if (pendingAutoUpload != null) {
+                pendingAutoUpload.cancel(false);
+                pendingAutoUpload = null;
+            }
+        }
+        if (!initialSyncReady) {
+            lastEtag = null;
+            if (pullAndHandleUpdates(true, onAskApprovalToast) == PullResult.FAILED) {
+                return SyncNowResult.OFFLINE;
+            }
+        }
+        return switch (uploadIfEdited()) {
+            case UPLOADED -> SyncNowResult.UPLOADED;
+            case NOTHING -> SyncNowResult.UP_TO_DATE;
+            case NOT_SENT -> SyncNowResult.OFFLINE;
+        };
     }
 
     private PullResult pullAndHandleUpdates(boolean startupPhase, Runnable onAskApprovalToast) {

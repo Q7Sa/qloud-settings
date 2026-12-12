@@ -16,7 +16,7 @@ import net.q7sa.qloudsettings.ui.QloudFirstLaunchScreen;
 import net.q7sa.qloudsettings.ui.QloudMainScreen;
 import net.q7sa.qloudsettings.ui.QloudOptionsButton;
 import net.q7sa.qloudsettings.ui.QloudPendingDeviceScreen;
-import net.q7sa.qloudsettings.ui.QloudSyncNowButton;
+import net.q7sa.qloudsettings.ui.QloudSyncActionButton;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -81,15 +81,15 @@ public final class QloudSettingsClient implements ClientModInitializer {
             if (McCompat.isOptionsScreen(screen)) {
                 // Remove prior Qloud buttons on this screen instance (26.x preserves widgets across resize).
                 McCompat.removeScreenWidgets(screen,
-                        w -> w instanceof QloudOptionsButton || w instanceof QloudSyncNowButton);
+                        w -> w instanceof QloudOptionsButton || w instanceof QloudSyncActionButton);
                 var existing = McCompat.collectWidgetBounds(screen);
-                // Place "Qloud Settings..." + the square Sync-now button as one group so neither overlaps anything.
+                // "Qloud Settings..." + [Push] + [Pull], placed as one group so nothing overlaps (8 px gaps).
                 int gap = 8;
-                int syncW = QloudSyncNowButton.SIZE;
+                int actionsW = 2 * (gap + QloudSyncActionButton.SIZE);
                 OptionsButtonLayout.Placement placed = OptionsButtonLayout.choosePlacement(
-                        scaledWidth, scaledHeight, existing, 114 + gap + syncW, 72 + gap + syncW, 20
+                        scaledWidth, scaledHeight, existing, 114 + actionsW, 60 + actionsW, 20
                 );
-                int mainW = placed.width() - gap - syncW;
+                int mainW = placed.width() - actionsW;
                 Component label = placed.compact()
                         ? Component.translatable("qloudsettings.options_button.short")
                         : Component.translatable("qloudsettings.options_button");
@@ -104,15 +104,17 @@ public final class QloudSettingsClient implements ClientModInitializer {
                                 () -> McCompat.setScreen(new QloudMainScreen(screen, service))
                         )
                 );
-                QloudSyncNowButton[] syncButton = new QloudSyncNowButton[1];
-                syncButton[0] = new QloudSyncNowButton(
-                        placed.x() + mainW + gap,
-                        placed.y(),
-                        () -> runSyncNow(screen, syncButton[0], askApprovalToast)
-                );
-                syncButton[0].active = !syncNowInFlight;
-                McCompat.setTooltip(syncButton[0], Component.translatable("qloudsettings.sync_now.tooltip"));
-                McCompat.addWidgetToScreen(screen, syncButton[0]);
+                int nextX = placed.x() + mainW + gap;
+                for (QloudService.SyncAction action : QloudService.SyncAction.values()) {
+                    QloudSyncActionButton b = new QloudSyncActionButton(
+                            nextX, placed.y(), action, () -> runSyncAction(screen, action, askApprovalToast)
+                    );
+                    b.active = !syncActionInFlight;
+                    McCompat.setTooltip(b, Component.translatable(action == QloudService.SyncAction.PUSH
+                            ? "qloudsettings.push.tooltip" : "qloudsettings.pull.tooltip"));
+                    McCompat.addWidgetToScreen(screen, b);
+                    nextX += QloudSyncActionButton.SIZE + gap;
+                }
             } else if (screen instanceof TitleScreen
                     && !firstLaunchShownThisSession
                     && !service.config().firstLaunchCompleted()) {
@@ -141,40 +143,43 @@ public final class QloudSettingsClient implements ClientModInitializer {
         });
     }
 
-    private static volatile boolean syncNowInFlight;
+    private static volatile boolean syncActionInFlight;
 
-    /** One-click sync from the Options screen; not linked yet → open Qloud so the player can enable sync. */
-    private static void runSyncNow(Screen optionsScreen, QloudSyncNowButton button, Runnable askApprovalToast) {
+    /** One-click Push / Pull from the Options screen; not linked yet → open Qloud so the player can enable sync. */
+    private static void runSyncAction(Screen optionsScreen, QloudService.SyncAction action, Runnable askApprovalToast) {
         if (!service.config().isTrusted()) {
             McCompat.setScreen(new QloudMainScreen(optionsScreen, service));
             return;
         }
-        syncNowInFlight = true;
-        button.active = false;
-        service.syncNowAsync(askApprovalToast).whenComplete((result, err) -> Minecraft.getInstance().execute(() -> {
-            syncNowInFlight = false;
-            button.active = true;
-            // The Options screen may have been resized (buttons re-created) while the sync ran.
-            Screen current = McCompat.getCurrentScreen();
-            if (current != null && McCompat.isOptionsScreen(current)) {
-                for (var w : McCompat.getScreenWidgets(current)) {
-                    if (w instanceof QloudSyncNowButton b) {
-                        b.active = true;
-                    }
-                }
-            }
+        setSyncButtonsActive(false);
+        service.syncNowAsync(action, askApprovalToast).whenComplete((result, err) -> Minecraft.getInstance().execute(() -> {
+            setSyncButtonsActive(true);
             QloudService.SyncNowResult r = err != null ? QloudService.SyncNowResult.OFFLINE : result;
+            boolean push = action == QloudService.SyncAction.PUSH;
             String key = switch (r) {
-                case UP_TO_DATE -> "qloudsettings.sync_now.up_to_date";
-                case UPLOADED -> "qloudsettings.sync_now.uploaded";
-                case OFFLINE -> "qloudsettings.sync_now.offline";
-                // DOWNLOADED: the apply step already showed "Synced N settings"; BUSY/NOT_LINKED: nothing new to say.
+                case UPLOADED -> "qloudsettings.push.done";
+                case UP_TO_DATE -> push ? "qloudsettings.push.up_to_date" : "qloudsettings.pull.up_to_date";
+                case OFFLINE -> "qloudsettings.sync.offline";
+                // DOWNLOADED: the apply step already showed "Synced N settings"; BUSY/NOT_LINKED: nothing to add.
                 default -> null;
             };
             if (key != null) {
                 McCompat.showToast(Component.translatable("qloudsettings.name"), Component.translatable(key));
             }
         }));
+    }
+
+    /** Greys out Push/Pull while one runs (also on buttons re-created by a resize meanwhile). */
+    private static void setSyncButtonsActive(boolean active) {
+        syncActionInFlight = !active;
+        Screen current = McCompat.getCurrentScreen();
+        if (current != null && McCompat.isOptionsScreen(current)) {
+            for (var w : McCompat.getScreenWidgets(current)) {
+                if (w instanceof QloudSyncActionButton b) {
+                    b.active = active;
+                }
+            }
+        }
     }
 
     public static void onGameOptionsSaved() {
