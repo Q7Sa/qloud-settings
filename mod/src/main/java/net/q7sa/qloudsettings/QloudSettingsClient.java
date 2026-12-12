@@ -129,6 +129,7 @@ public final class QloudSettingsClient implements ClientModInitializer {
         });
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            tickInstantSync();
             if (!pendingFirstLaunchScreen) {
                 return;
             }
@@ -182,6 +183,33 @@ public final class QloudSettingsClient implements ClientModInitializer {
                     b.active = active;
                 }
             }
+        }
+    }
+
+    // Instant sync: wait this long after the last setting change (e.g. slider drag) before saving + uploading.
+    private static final long INSTANT_SYNC_QUIET_MS = 350L;
+    private static volatile long lastOptionChangeMs;
+    private static volatile boolean instantSavePending;
+
+    /** Called from {@code OptionInstanceMixin} on every in-game setting change. */
+    public static void onOptionValueChanged() {
+        QloudService s = service;
+        if (s == null || s.isOwnReloadInProgress()) {
+            return;
+        }
+        lastOptionChangeMs = System.currentTimeMillis();
+        instantSavePending = true;
+    }
+
+    private static void tickInstantSync() {
+        if (!instantSavePending || System.currentTimeMillis() - lastOptionChangeMs < INSTANT_SYNC_QUIET_MS) {
+            return;
+        }
+        instantSavePending = false;
+        if (service != null && service.config().isTrusted() && service.config().autoSyncEnabled()
+                && !service.isOwnReloadInProgress()) {
+            // Writes options.txt now; the save hook then uploads if a synced setting really changed.
+            McCompat.saveOptionsNow();
         }
     }
 

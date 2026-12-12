@@ -4,6 +4,7 @@
   "package": "net.q7sa.qloudsettings.mixin",
   "compatibilityLevel": "JAVA_17",
   "client": [
+    "OptionInstanceMixin",
     "OptionsMixin"
   ],
   "injectors": {

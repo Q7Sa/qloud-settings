@@ -2,6 +2,11 @@
 
 Mod versions only (`mod/gradle.properties` → `mod_version`). Every build handed to anyone gets a new version here first. `-dev` = pre-release test build.
 
+## 0.4.0-dev (2026-12-12)
+
+- **New: instant sync.** With Auto sync on, a change syncs about half a second after you stop moving the slider or click a toggle. You don't need to leave the Options screen or press Done. Other open instances apply it live, and their Options screen updates in place.
+- **Changed:** the automatic upload delay is down from 2 s to 0.25 s.
+
 ## 0.3.2-dev (2026-12-12)
 
 - **Fixed:** Push sent your *old* settings. Minecraft only writes options.txt when you leave the Options screen, so a FOV change followed by Push on the same screen looked like "already up to date". Push and Pull now save your current settings first.

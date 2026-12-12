@@ -69,7 +69,8 @@ public final class QloudService {
 
     public static final String DEFAULT_PROFILE_ID = "default";
     public static final String DEFAULT_PROFILE_NAME = "My Settings";
-    private static final long AUTO_UPLOAD_DEBOUNCE_MS = 2_000L;
+    // Short: instant sync already waits for the player to stop moving a slider before saving.
+    private static final long AUTO_UPLOAD_DEBOUNCE_MS = 250L;
 
     private final Path gameDir;
     private final KeyRegistry keyRegistry;
@@ -403,6 +404,11 @@ public final class QloudService {
 
     private void endOwnReload() {
         ownReloadDepth--;
+    }
+
+    /** True while Qloud itself is loading/applying options on the client thread (not a player edit). */
+    public boolean isOwnReloadInProgress() {
+        return ownReloadDepth > 0 || applyingRemoteSettings;
     }
 
     private void scheduleDebouncedAutoUpload() {
