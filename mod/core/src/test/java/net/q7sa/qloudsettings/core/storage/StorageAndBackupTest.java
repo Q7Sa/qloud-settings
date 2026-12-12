@@ -127,4 +127,24 @@ class StorageAndBackupTest {
         cfgStore.save(loaded.withLastLocalOptionsEditAt(null));
         assertNull(cfgStore.load().lastLocalOptionsEditAt());
     }
+
+    @Test
+    void autoSyncDefaultsOnPersistsOffAndSurvivesOtherUpdates() throws IOException {
+        ClientConfigStore cfgStore = ClientConfigStore.forGameDir(tempDir);
+        assertTrue(ClientConfig.defaults().autoSyncEnabled(), "Auto sync is on by default");
+
+        cfgStore.save(ClientConfig.defaults().withAutoSyncEnabled(false));
+        ClientConfig loaded = cfgStore.load();
+        assertFalse(loaded.autoSyncEnabled());
+        // Other setters must carry the flag through, not reset it to the default.
+        assertFalse(loaded.withLastLocalOptionsEditAt(java.time.Instant.now()).withActiveProfileId("default")
+                .withLastSyncedGlobalSettings(Map.of("fov", "0.5")).autoSyncEnabled());
+
+        // client.json written before 0.3.0 has no autoSyncEnabled key -> on.
+        java.nio.file.Path file = tempDir.resolve("config").resolve("qloudsettings").resolve("client.json");
+        String json = java.nio.file.Files.readString(file).replaceAll("\"autoSyncEnabled\"\\s*:\\s*false", "\"legacy\":0");
+        assertFalse(json.contains("autoSyncEnabled"), "fixture must look like a pre-0.3.0 file");
+        java.nio.file.Files.writeString(file, json);
+        assertTrue(cfgStore.load().autoSyncEnabled());
+    }
 }

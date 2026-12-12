@@ -2,6 +2,15 @@
 
 Mod versions only (`mod/gradle.properties` → `mod_version`). Every build handed to anyone gets a new version here first. `-dev` = pre-release test build.
 
+## 0.3.0-dev (2026-12-12)
+
+- **New:** **Auto sync** checkbox in Qloud → Sync, on by default.
+  - On: settings you change upload by themselves, and settings from your other PCs apply by themselves.
+  - Off: nothing syncs on its own; use **Push** / **Pull**. You get a toast when the cloud has something new.
+  - Turning it back on catches up right away.
+- **Changed:** incoming settings always apply automatically, with the same safe merge and an undo backup. The "Apply: Auto / Ask First" toggle is gone.
+- **Changed:** the Qloud → Sync tab now has the same **Push** and **Pull** buttons as the Options screen, replacing the old "Sync Now".
+
 ## 0.2.0-dev (2026-12-12)
 
 - **Changed:** the single "Sync now" button is replaced by two clearer buttons next to "Qloud Settings..." on the Options screen:

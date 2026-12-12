@@ -165,7 +165,7 @@ public class QloudButton extends AbstractButton {
         }
     }
 
-    private int widgetX() {
+    protected int widgetX() {
         //? if <=1.19.2 {
         /*return this.x;*/
         //?} else {
@@ -173,7 +173,7 @@ public class QloudButton extends AbstractButton {
         //?}
     }
 
-    private int widgetY() {
+    protected int widgetY() {
         //? if <=1.19.2 {
         /*return this.y;*/
         //?} else {

@@ -171,8 +171,7 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
         ));
 
         LocalProfile pendingRemote = service.pendingRemoteUpdate();
-        boolean showReviewBtn = pendingRemote != null && ((activeTab == Tab.SYNC && !service.config().autoApplyRemote())
-                || (activeTab == Tab.ADVANCED && advancedSection == AdvancedSection.PROFILES));
+        boolean showReviewBtn = pendingRemote != null && (activeTab == Tab.ADVANCED && advancedSection == AdvancedSection.PROFILES);
         if (showReviewBtn) {
             int revW = Math.min(160, Math.max(110, panelW - 92));
             addQloudWidget(new QloudButton(
@@ -261,34 +260,54 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
             curY += row1.totalHeight();
             this.contentTop = curY + GAP;
         } else {
-            boolean autoApply = service.config().autoApplyRemote();
+            boolean autoSync = service.config().autoSyncEnabled();
             boolean hasUndo = service.hasUndoableAutoSync();
 
             List<UiFlowLayout.Item> rowItems = new ArrayList<>();
-            rowItems.add(new UiFlowLayout.Item("sync", 88, 20));
-            rowItems.add(new UiFlowLayout.Item("mode", 122, 20));
+            rowItems.add(new UiFlowLayout.Item("autosync", 96, 20));
+            rowItems.add(new UiFlowLayout.Item("push", 70, 20));
+            rowItems.add(new UiFlowLayout.Item("pull", 70, 20));
             if (hasUndo) {
                 rowItems.add(new UiFlowLayout.Item("undo", 104, 20));
             }
             rowItems.add(new UiFlowLayout.Item("support", 98, 20));
 
             UiFlowLayout.Result row1 = UiFlowLayout.layoutRows(x, curY, panelW, GAP, GAP, rowItems);
-            Map<String, ButtonSpec> specs = new LinkedHashMap<>();
-            specs.put("sync", new ButtonSpec(Component.literal("Sync Now"), QloudButton.Variant.PRIMARY, this::triggerPullProfiles));
-            specs.put("mode", new ButtonSpec(
-                    Component.literal(autoApply ? "Apply: Auto" : "Apply: Ask First"),
-                    QloudButton.Variant.SECONDARY,
-                    () -> toggleAutoApply(!autoApply)
-            ));
-            if (hasUndo) {
-                specs.put("undo", new ButtonSpec(Component.literal("Undo Last Sync"), QloudButton.Variant.WARNING, this::triggerUndoAutoSync));
+            for (UiFlowLayout.Placed p : row1.items()) {
+                switch (p.id()) {
+                    case "autosync" -> {
+                        QloudCheckbox box = new QloudCheckbox(
+                                p.x(), p.y(), p.width(), p.height(),
+                                Component.translatable("qloudsettings.auto_sync"), autoSync, this::toggleAutoSync
+                        );
+                        McCompat.setTooltip(box, Component.translatable("qloudsettings.auto_sync.tooltip"));
+                        addQloudWidget(box);
+                    }
+                    case "push", "pull" -> {
+                        boolean push = "push".equals(p.id());
+                        QloudButton b = new QloudButton(
+                                p.x(), p.y(), p.width(), p.height(),
+                                Component.translatable(push ? "qloudsettings.push" : "qloudsettings.pull"),
+                                push ? QloudButton.Variant.PRIMARY : QloudButton.Variant.SECONDARY,
+                                "qloudsettings",
+                                push ? "textures/gui/push_icon.png" : "textures/gui/pull_icon.png",
+                                () -> triggerSyncAction(push ? QloudService.SyncAction.PUSH : QloudService.SyncAction.PULL)
+                        );
+                        McCompat.setTooltip(b, Component.translatable(push ? "qloudsettings.push.tooltip" : "qloudsettings.pull.tooltip"));
+                        addQloudWidget(b);
+                    }
+                    case "undo" -> addQloudWidget(new QloudButton(
+                            p.x(), p.y(), p.width(), p.height(),
+                            Component.literal("Undo Last Sync"), QloudButton.Variant.WARNING, this::triggerUndoAutoSync
+                    ));
+                    case "support" -> addQloudWidget(new QloudButton(
+                            p.x(), p.y(), p.width(), p.height(),
+                            Component.translatable("qloudsettings.cloud.support_btn"), QloudButton.Variant.SECONDARY,
+                            () -> showSupportDetails = !showSupportDetails
+                    ));
+                    default -> { }
+                }
             }
-            specs.put("support", new ButtonSpec(
-                    Component.translatable("qloudsettings.cloud.support_btn"),
-                    QloudButton.Variant.SECONDARY,
-                    () -> showSupportDetails = !showSupportDetails
-            ));
-            addFlowButtons(row1, specs);
             curY += row1.totalHeight();
 
             if (recoveryKeyNotice != null) {
@@ -311,16 +330,6 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
                 }));
                 addFlowButtons(row2, keySpecs);
                 curY += row2.totalHeight();
-            } else if (!autoApply && service.pendingRemoteUpdate() != null) {
-                curY += GAP;
-                LocalProfile remote = service.pendingRemoteUpdate();
-                addQloudWidget(new QloudButton(
-                        x, curY, Math.min(184, panelW), 20,
-                        Component.literal("Review Remote Update"),
-                        QloudButton.Variant.PRIMARY,
-                        () -> reviewRemoteProfile(remote)
-                ));
-                curY += 20;
             } else if (service.pendingJoinDevice() != null) {
                 curY += GAP;
                 QloudService.DeviceListItem pendingDev = service.pendingJoinDevice();
@@ -496,17 +505,42 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
         init();
     }
 
-    private void toggleAutoApply(boolean enabled) {
+    private void toggleAutoSync(boolean enabled) {
         try {
-            service.updateConfig(service.config().withAutoApplyRemote(enabled));
+            service.setAutoSyncEnabled(enabled);
             showBanner(
-                    enabled ? "Auto-apply enabled: changes apply silently." : "Ask mode enabled: review updates before applying.",
+                    enabled ? "Auto sync on: changes upload and apply by themselves."
+                            : "Auto sync off: use Push and Pull to sync.",
                     0xFF2DD4BF
             );
             init();
         } catch (IOException e) {
             showBanner("Failed to save preference: " + e.getMessage(), QloudTheme.DANGER);
         }
+    }
+
+    private void triggerSyncAction(QloudService.SyncAction action) {
+        boolean push = action == QloudService.SyncAction.PUSH;
+        showBanner(push ? "Pushing your settings..." : "Pulling the newest settings...", QloudTheme.BRAND_SOFT);
+        service.syncNowAsync(action, null).whenComplete((result, err) -> {
+            if (minecraft == null) {
+                return;
+            }
+            minecraft.execute(() -> {
+                QloudService.SyncNowResult r = err != null ? QloudService.SyncNowResult.OFFLINE : result;
+                switch (r) {
+                    case UPLOADED -> showBanner("Pushed your settings to the cloud.", QloudTheme.SUCCESS);
+                    case DOWNLOADED -> showBanner("Pulled the newest settings from the cloud.", QloudTheme.SUCCESS);
+                    case UP_TO_DATE -> showBanner(push ? "The cloud already has your latest settings."
+                            : "No new settings in the cloud.", 0xFF2DD4BF);
+                    case BUSY -> showBanner("Already syncing, one moment...", QloudTheme.WARNING);
+                    case NOT_LINKED -> showBanner("Enable Cloud Sync first.", QloudTheme.WARNING);
+                    default -> showBanner("Couldn't reach the Qloud server. Try again in a moment.", QloudTheme.DANGER);
+                }
+                refreshData();
+                init();
+            });
+        });
     }
 
     private void triggerUndoAutoSync() {
@@ -664,28 +698,6 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
                     service.startSseIfLinked(askToast);
                     service.runStartupSync(askToast);
                     showBanner("Unlocked with recovery key! Passive sync active.", QloudTheme.SUCCESS);
-                    init();
-                }
-            });
-        });
-    }
-
-    private void triggerPullProfiles() {
-        showBanner("Syncing with cloud vault...", QloudTheme.BRAND_SOFT);
-        service.pullCloudProfilesAsync().whenComplete((outcome, err) -> {
-            if (minecraft == null) {
-                return;
-            }
-            minecraft.execute(() -> {
-                if (err != null) {
-                    showBanner("Sync failed: " + err.getMessage(), QloudTheme.DANGER);
-                } else {
-                    refreshData();
-                    if (outcome.updatedProfiles().isEmpty()) {
-                        showBanner("Settings are up to date.", 0xFF2DD4BF);
-                    } else {
-                        showBanner("Synced " + outcome.updatedProfiles().size() + " remote update(s)!", QloudTheme.SUCCESS);
-                    }
                     init();
                 }
             });
@@ -926,14 +938,18 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
 
         if (cfg.isTrusted()) {
             int queuedCount = cfg.queuedLaunchSettings().size();
-            String modeLine = "Mode: " + (cfg.autoApplyRemote() ? "Apply automatically" : "Ask first")
+            String modeLine = (cfg.autoSyncEnabled() ? "Auto sync: on" : "Auto sync: off · use Push / Pull")
                     + " · Hardware keys stay local"
                     + (queuedCount > 0 ? " · " + queuedCount + " queued" : "");
             curY = drawWrappedCard(
                     canvas, x, curY, panelW, QloudTheme.SURFACE, QloudTheme.BORDER_SUBTLE, QloudTheme.SUCCESS,
                     List.of(
-                            new CardLine("Passive Sync Active (" + cfg.linkedAccountName() + ")", 0xFF86EFAC),
-                            new CardLine("Changes in Options sync automatically across your instances & PCs.", QloudTheme.TEXT_PRIMARY),
+                            new CardLine((cfg.autoSyncEnabled() ? "Auto Sync On (" : "Cloud Sync Linked (")
+                                    + cfg.linkedAccountName() + ")", cfg.autoSyncEnabled() ? 0xFF86EFAC : 0xFFFDE68A),
+                            new CardLine(cfg.autoSyncEnabled()
+                                    ? "Changes in Options sync and apply automatically across your instances & PCs."
+                                    : "Nothing syncs by itself. Push uploads this PC's settings, Pull gets the newest.",
+                                    QloudTheme.TEXT_PRIMARY),
                             new CardLine(modeLine, QloudTheme.TEXT_MUTED),
                             new CardLine("API: " + (activeApi != null ? activeApi : "unconfigured"), QloudTheme.TEXT_DIM)
                     )

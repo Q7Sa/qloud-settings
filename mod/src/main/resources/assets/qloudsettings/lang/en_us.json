@@ -3,6 +3,8 @@
   "qloudsettings.description": "End-to-end encrypted, per-key scoped Minecraft settings sync.",
   "qloudsettings.options_button": "Qloud Settings...",
   "qloudsettings.options_button.short": "Qloud",
+  "qloudsettings.auto_sync": "Auto sync",
+  "qloudsettings.auto_sync.tooltip": "On: settings you change upload, and settings from your other PCs apply, by themselves. Off: only Push and Pull sync.",
   "qloudsettings.push": "Push",
   "qloudsettings.push.tooltip": "Push: upload this PC's settings to the cloud now",
   "qloudsettings.push.done": "Pushed your settings to the cloud",

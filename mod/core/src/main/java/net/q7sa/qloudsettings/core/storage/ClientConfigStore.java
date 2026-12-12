@@ -68,6 +68,7 @@ public final class ClientConfigStore {
         Map<String, String> lastSyncedGlobal = readStringMap(root.get("lastSyncedGlobalSettings"));
         Map<String, String> queuedLaunch = readStringMap(root.get("queuedLaunchSettings"));
         Instant lastLocalEdit = parseInstantOrNull(asString(root.get("lastLocalOptionsEditAt")));
+        boolean autoSync = !root.containsKey("autoSyncEnabled") || Boolean.TRUE.equals(root.get("autoSyncEnabled"));
 
         long lastSerial = root.get("lastManifestSerial") instanceof Number n ? n.longValue() : 0L;
         ClientConfig config = new ClientConfig(
@@ -89,7 +90,8 @@ public final class ClientConfigStore {
                 autoApplyRemote,
                 lastSyncedGlobal,
                 queuedLaunch,
-                lastLocalEdit
+                lastLocalEdit,
+                autoSync
         );
 
         // One-time migration: strip any legacy inline secrets from config/ into SecretStore.
@@ -136,6 +138,7 @@ public final class ClientConfigStore {
         root.put("autoApplyRemote", config.autoApplyRemote());
         root.put("lastSyncedGlobalSettings", config.lastSyncedGlobalSettings());
         root.put("queuedLaunchSettings", config.queuedLaunchSettings());
+        root.put("autoSyncEnabled", config.autoSyncEnabled());
         if (config.lastLocalOptionsEditAt() != null) {
             root.put("lastLocalOptionsEditAt", config.lastLocalOptionsEditAt().toString());
         }

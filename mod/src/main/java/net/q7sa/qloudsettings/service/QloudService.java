@@ -84,6 +84,7 @@ public final class QloudService {
     private final Set<String> localPushedSnapshotIds = ConcurrentHashMap.newKeySet();
     private final Set<String> ignoredPendingDeviceIds = ConcurrentHashMap.newKeySet();
     private final java.util.concurrent.atomic.AtomicBoolean syncNowRunning = new java.util.concurrent.atomic.AtomicBoolean();
+    private volatile String lastCloudUpdateNotified;
 
     /** What a manual "Sync now" did, so the UI can show one clear toast. */
     public enum SyncNowResult { NOT_LINKED, BUSY, UP_TO_DATE, DOWNLOADED, UPLOADED, OFFLINE }
@@ -275,6 +276,13 @@ public final class QloudService {
                         if (isOwn) {
                             return;
                         }
+                        if (!config.autoSyncEnabled()) {
+                            if (evt.snapshotId() != null && !evt.snapshotId().equals(lastCloudUpdateNotified)) {
+                                lastCloudUpdateNotified = evt.snapshotId();
+                                notifyPassiveToast("New settings in the cloud · press Pull in Options to get them");
+                            }
+                            return;
+                        }
                         pullAndHandleUpdates(!initialSyncReady, onRemoteProfileUpdated);
                     } else if ("device.pending".equals(evt.type())
                             && evt.deviceId() != null
@@ -334,7 +342,11 @@ public final class QloudService {
 
         if (config.isTrusted()) {
             lastEtag = null;
-            CompletableFuture.runAsync(() -> pullAndHandleUpdates(true, onAskApprovalToast));
+            if (config.autoSyncEnabled()) {
+                CompletableFuture.runAsync(() -> pullAndHandleUpdates(true, onAskApprovalToast));
+            } else {
+                LOGGER.info("Auto sync is off: skipping startup pull (use Push / Pull).");
+            }
             checkPendingDevicesOnLaunch();
         } else {
             initialSyncReady = true;
@@ -377,6 +389,9 @@ public final class QloudService {
     }
 
     private void scheduleDebouncedAutoUpload() {
+        if (!config.autoSyncEnabled()) {
+            return;
+        }
         synchronized (this) {
             if (pendingAutoUpload != null) {
                 pendingAutoUpload.cancel(false);
@@ -466,6 +481,32 @@ public final class QloudService {
         } catch (Exception e) {
             LOGGER.warn("Passive auto-upload skipped/queued: {}", e.getMessage());
             return UploadResult.NOT_SENT;
+        }
+    }
+
+    /**
+     * "Auto sync" checkbox. Off: nothing uploads or downloads by itself; the player uses Push / Pull.
+     * Turning it back on catches up right away (pull + merge, then upload local edits).
+     */
+    public void setAutoSyncEnabled(boolean enabled) throws IOException {
+        updateConfig(config.withAutoSyncEnabled(enabled));
+        LOGGER.info("Auto sync {}", enabled ? "enabled" : "disabled");
+        if (!enabled) {
+            synchronized (this) {
+                if (pendingAutoUpload != null) {
+                    pendingAutoUpload.cancel(false);
+                    pendingAutoUpload = null;
+                }
+            }
+            return;
+        }
+        if (config.isTrusted()) {
+            autoSaveScheduler.execute(() -> {
+                lastEtag = null;
+                if (pullAndHandleUpdates(!initialSyncReady, null) != PullResult.FAILED) {
+                    uploadIfEdited();
+                }
+            });
         }
     }
 
@@ -573,18 +614,6 @@ public final class QloudService {
                         snapshotId
                 );
                 return PullResult.NO_CHANGES;
-            }
-            if (!config.autoApplyRemote()) {
-                pendingRemoteUpdate = target;
-                LOGGER.info(
-                        "Sync pull/apply: profile={} snapshotId={} decision=ask-user",
-                        target.id(),
-                        snapshotId
-                );
-                if (onAskApprovalToast != null) {
-                    onAskApprovalToast.run();
-                }
-                return PullResult.HANDLED;
             }
             boolean changed = applyIncomingPassiveUpdate(target, snapshotId, remoteCreatedAt, startupPhase);
             return changed ? PullResult.HANDLED : PullResult.NO_CHANGES;
