@@ -1,0 +1,18 @@
+# Changelog
+
+Mod versions only (`mod/gradle.properties` → `mod_version`). Every build handed to anyone gets a new version here first. `-dev` = pre-release test build.
+
+## 0.1.1-dev (2026-12-12)
+
+- **Fixed:** the game never finished loading on a player's first launch with the mod on MC 26.2+. The welcome screen opened while Minecraft was still starting.
+- **New:** one-click **Sync now** button next to "Qloud Settings..." on the Options screen.
+- **Fixed:** your own upload could come back as a "remote" update and undo your changes (e.g. music turned itself back on).
+- **Fixed:** an incoming sync no longer overwrites settings you changed locally (real 3-way merge; the newer change wins).
+- **Changed:** GUI scale is per PC by default. A newly linked instance no longer uploads its fresh defaults over your cloud settings.
+- **Fixed:** the Options-screen button no longer duplicates on resize and no longer overlaps other buttons.
+- **Changed:** all Qloud screens use one modern style with hover/pressed/focus states, 8 px spacing, and layouts that fit GUI scale 4.
+- **Changed:** keybinds removed; Qloud opens from the Options screen. New Layered Counter logo.
+
+## 0.1.0-dev (2026-12-07)
+
+- First test build (Prism Qloud Test A/B).

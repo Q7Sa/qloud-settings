@@ -9,4 +9,6 @@ This project (Qloud Settings) is built by two AI agents together, **Claude** (Cl
 
 **Project brief:** `HANDOVER.md` (local only: it is git-ignored because it describes the owner's homelab; never commit or quote it publicly). The owner's decisions override everything else.
 
+**Versioning (owner rule, 2026-12-12):** before any mod jar leaves the repo (copied into Prism, sent to the owner or a tester, or released), bump `mod_version` in `mod/gradle.properties` and add a `CHANGELOG.md` entry, in the same commit as the change or right after it. Use semver with `-dev` for test builds: patch for fixes, minor for features (from 0.2.0 onward). Never hand out two different builds with the same version. The server, shared and web `package.json` versions follow the same rule when those parts change and are deployed.
+
 **Never without the owner's explicit OK:** changes to Proxmox, Coolify or Cloudflare; pushing to GitHub; publishing to Modrinth; handling signing keys.
