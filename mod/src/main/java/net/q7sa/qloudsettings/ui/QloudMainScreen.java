@@ -98,6 +98,7 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
     private int lastContentHeight;
 
     private String recoveryKeyNotice;
+    private long recoveryKeyCopiedUntilMs;
     private boolean savingRecoveryKey;
     private boolean showSupportDetails;
     private int staleSecretsCount;
@@ -320,8 +321,7 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
                 UiFlowLayout.Result row2 = UiFlowLayout.layoutRows(x, curY, panelW, GAP, GAP, keyItems);
                 Map<String, ButtonSpec> keySpecs = new LinkedHashMap<>();
                 keySpecs.put("copy", new ButtonSpec(Component.literal("Copy Key"), QloudButton.Variant.PRIMARY, () -> {
-                    McCompat.copyToClipboard(recoveryKeyNotice);
-                    showBanner("Copied recovery key to clipboard.", QloudTheme.SUCCESS);
+                    copyRecoveryKey();
                 }));
                 keySpecs.put("save", new ButtonSpec(Component.literal("Save to File..."), QloudButton.Variant.SECONDARY, this::saveRecoveryKeyFile));
                 keySpecs.put("dismiss", new ButtonSpec(Component.literal("Dismiss"), QloudButton.Variant.SECONDARY, () -> {
@@ -857,7 +857,7 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
         canvas.enableScissor(x - 2, viewTop, x + panelW + 6, viewBottom);
         int startY = viewTop - (int) Math.round(scrollOffset);
         int endY = switch (activeTab) {
-            case SYNC -> renderSyncViewport(canvas, x, panelW, startY);
+            case SYNC -> renderSyncViewport(canvas, x, panelW, startY, viewTop, viewBottom, mouseX, mouseY);
             case ADVANCED -> switch (advancedSection) {
                 case PROFILES -> renderProfilesViewport(canvas, x, panelW, startY, viewTop, viewBottom, mouseX, mouseY);
                 case MODS -> renderModsViewport(canvas, x, panelW, startY, viewTop, viewBottom, mouseX, mouseY);
@@ -908,21 +908,85 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
     private record CardLine(String text, int color) {
     }
 
-    private int renderSyncViewport(UiCanvas canvas, int x, int panelW, int curY) {
+    /**
+     * Recovery key card: the key sits in a click-to-copy box (mouse, or keyboard focus + Enter/Space)
+     * with a hover state and a "Copied to clipboard" confirmation for a few seconds afterwards.
+     */
+    private int drawRecoveryKeyCard(
+            UiCanvas canvas, int x, int w, int y, int viewTop, int viewBottom, int mouseX, int mouseY
+    ) {
+        int innerX = x + 12;
+        int innerW = Math.max(80, w - 24);
+        List<String> title = canvas.wrapLines("SAVE YOUR RECOVERY KEY. It's shown only once.", innerW);
+        List<String> keyLines = canvas.wrapLines(recoveryKeyNotice, innerW - 16);
+        List<String> warn = canvas.wrapLines(
+                "Keep it somewhere safe, like a password manager. Not in a cloud-synced folder "
+                        + "(OneDrive, Dropbox, iCloud, Google Drive).", innerW);
+        int boxH = 6 + keyLines.size() * 12 + 14;
+        int cardH = 9 + title.size() * 13 + 3 + boxH + 7 + warn.size() * 13 + 2;
+        canvas.fillCard(x, y, w, cardH, 0xF02B1604, QloudTheme.WARNING, QloudTheme.WARNING_GOLD);
+
+        int ty = y + 9;
+        for (String line : title) {
+            canvas.drawText(line, innerX, ty, QloudTheme.WARNING_TEXT);
+            ty += 13;
+        }
+        int boxY = ty + 3;
+
+        int idx = inlineActions.size();
+        inlineActions.add(new InlineAction("copy-recovery-key", innerX, boxY, innerW, boxH, this::copyRecoveryKey));
+        boolean hovered = mouseX >= innerX && mouseX <= innerX + innerW
+                && mouseY >= boxY && mouseY <= boxY + boxH
+                && mouseY >= viewTop && mouseY <= viewBottom;
+        boolean focused = idx == focusedInlineIndex;
+        boolean copied = System.currentTimeMillis() < recoveryKeyCopiedUntilMs;
+
+        int border = copied ? QloudTheme.SUCCESS : (hovered || focused ? QloudTheme.BRAND_SOFT : QloudTheme.BORDER_CONTROL);
+        canvas.fill(innerX, boxY, innerX + innerW, boxY + boxH, hovered ? QloudTheme.SURFACE_HOVER : QloudTheme.BRAND_INK);
+        canvas.outline(innerX, boxY, innerW, boxH, border);
+        if (focused) {
+            canvas.outline(innerX + 1, boxY + 1, innerW - 2, boxH - 2, QloudTheme.FOCUS_RING);
+        }
+        int ky = boxY + 6;
+        for (String line : keyLines) {
+            canvas.drawText(line, innerX + 8, ky, QloudTheme.TEXT_PRIMARY);
+            ky += 12;
+        }
+        if (copied) {
+            canvas.drawTexture("qloudsettings", "textures/gui/check_icon.png", innerX + 8, ky, 8, 8);
+            canvas.drawText("Copied to clipboard", innerX + 20, ky, QloudTheme.SUCCESS);
+        } else {
+            canvas.drawText(hovered || focused ? "Click to copy" : "Click the key to copy it",
+                    innerX + 8, ky, hovered || focused ? QloudTheme.BRAND_PALE : QloudTheme.TEXT_MUTED);
+        }
+
+        ty = boxY + boxH + 7;
+        for (String line : warn) {
+            canvas.drawText(line, innerX, ty, 0xFFFCA5A5);
+            ty += 13;
+        }
+        return y + cardH + GAP;
+    }
+
+    private void copyRecoveryKey() {
+        if (recoveryKeyNotice == null) {
+            return;
+        }
+        McCompat.copyToClipboard(recoveryKeyNotice);
+        recoveryKeyCopiedUntilMs = System.currentTimeMillis() + 3000L;
+        showBanner("Recovery key copied. Paste it somewhere safe.", QloudTheme.SUCCESS);
+    }
+
+    private int renderSyncViewport(
+            UiCanvas canvas, int x, int panelW, int curY, int viewTop, int viewBottom, int mouseX, int mouseY
+    ) {
         var cfg = service.config();
         var manifest = service.currentManifestOrFallback();
         String activeApi = SyncEngine.resolveApiUrl(cfg);
 
         // Show recovery key first so it's immediately visible & never clipped on GUI scale 4
         if (recoveryKeyNotice != null) {
-            curY = drawWrappedCard(
-                    canvas, x, curY, panelW, 0xF02B1604, QloudTheme.WARNING, QloudTheme.WARNING_GOLD,
-                    List.of(
-                            new CardLine("SAVE RECOVERY KEY (shown once — Copy or Save above):", QloudTheme.WARNING_TEXT),
-                            new CardLine(recoveryKeyNotice, QloudTheme.TEXT_PRIMARY),
-                            new CardLine("Do not save in a cloud-synced folder (OneDrive, Dropbox, iCloud, Google Drive).", 0xFFFCA5A5)
-                    )
-            );
+            curY = drawRecoveryKeyCard(canvas, x, panelW, curY, viewTop, viewBottom, mouseX, mouseY);
         }
 
         if (cfg.isTrusted() && service.pendingJoinDevice() != null) {

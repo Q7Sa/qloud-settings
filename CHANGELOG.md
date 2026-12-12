@@ -2,6 +2,10 @@
 
 Mod versions only (`mod/gradle.properties` → `mod_version`). Every build handed to anyone gets a new version here first. `-dev` = pre-release test build.
 
+## 0.3.1-dev (2026-12-12)
+
+- **Fixed:** the recovery key couldn't be copied. Click the key (or focus it and press Enter) to copy it. The box highlights on hover and shows "Copied to clipboard" with a check mark for a few seconds.
+
 ## 0.3.0-dev (2026-12-12)
 
 - **New:** **Auto sync** checkbox in Qloud → Sync, on by default.
