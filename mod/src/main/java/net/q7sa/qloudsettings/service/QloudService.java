@@ -83,6 +83,14 @@ public final class QloudService {
     private final ScheduledExecutorService autoSaveScheduler;
     private final Set<String> localPushedSnapshotIds = ConcurrentHashMap.newKeySet();
     private final Set<String> ignoredPendingDeviceIds = ConcurrentHashMap.newKeySet();
+    private final java.util.concurrent.atomic.AtomicBoolean syncNowRunning = new java.util.concurrent.atomic.AtomicBoolean();
+
+    /** What a manual "Sync now" did, so the UI can show one clear toast. */
+    public enum SyncNowResult { NOT_LINKED, BUSY, UP_TO_DATE, DOWNLOADED, UPLOADED, OFFLINE }
+
+    private enum PullResult { FAILED, NO_CHANGES, HANDLED }
+
+    private enum UploadResult { NOTHING, UPLOADED, NOT_SENT }
 
     private ClientConfig config;
     private DeviceSecrets secrets;
@@ -407,15 +415,19 @@ public final class QloudService {
     }
 
     private void autoUploadIfEdited() {
+        uploadIfEdited();
+    }
+
+    private UploadResult uploadIfEdited() {
         try {
             reloadState();
             if (applyingRemoteSettings || !config.isTrusted() || !initialSyncReady) {
-                return;
+                return UploadResult.NOT_SENT;
             }
             OptionsDocument current = readCurrentOptions();
             ScopeOverrides overrides = ScopeOverrides.of(config.scopeOverrides());
             if (!PassiveSyncPlanner.shouldAutoUpload(current, config.lastSyncedGlobalSettings(), keyRegistry, overrides)) {
-                return;
+                return UploadResult.NOTHING;
             }
             String profileId = (config.activeProfileId() != null && !config.activeProfileId().isBlank())
                     ? config.activeProfileId()
@@ -447,12 +459,69 @@ public final class QloudService {
                     outcome.synced(),
                     outcome.conflictMergeCount()
             );
+            return outcome.synced() ? UploadResult.UPLOADED : UploadResult.NOT_SENT;
         } catch (Exception e) {
             LOGGER.warn("Passive auto-upload skipped/queued: {}", e.getMessage());
+            return UploadResult.NOT_SENT;
         }
     }
 
-    private void pullAndHandleUpdates(boolean startupPhase, Runnable onAskApprovalToast) {
+    /**
+     * Manual one-click sync (Options-screen button): pull + 3-way merge first, then upload local edits.
+     * Runs on the same single thread as passive uploads so the two never race; extra clicks while one
+     * is running return {@link SyncNowResult#BUSY}.
+     */
+    public CompletableFuture<SyncNowResult> syncNowAsync(Runnable onAskApprovalToast) {
+        if (!config.isTrusted()) {
+            return CompletableFuture.completedFuture(SyncNowResult.NOT_LINKED);
+        }
+        if (!syncNowRunning.compareAndSet(false, true)) {
+            return CompletableFuture.completedFuture(SyncNowResult.BUSY);
+        }
+        CompletableFuture<SyncNowResult> result = new CompletableFuture<>();
+        try {
+            autoSaveScheduler.execute(() -> {
+                try {
+                    synchronized (this) {
+                        if (pendingAutoUpload != null) {
+                            pendingAutoUpload.cancel(false);
+                            pendingAutoUpload = null;
+                        }
+                    }
+                    lastEtag = null;
+                    PullResult pull = pullAndHandleUpdates(!initialSyncReady, onAskApprovalToast);
+                    if (pull == PullResult.FAILED) {
+                        result.complete(SyncNowResult.OFFLINE);
+                        return;
+                    }
+                    UploadResult upload = uploadIfEdited();
+                    SyncNowResult out;
+                    if (upload == UploadResult.UPLOADED) {
+                        out = SyncNowResult.UPLOADED;
+                    } else if (upload == UploadResult.NOT_SENT) {
+                        out = SyncNowResult.OFFLINE;
+                    } else if (pull == PullResult.HANDLED) {
+                        out = SyncNowResult.DOWNLOADED;
+                    } else {
+                        out = SyncNowResult.UP_TO_DATE;
+                    }
+                    LOGGER.info("Sync now (manual): pull={} upload={} result={}", pull, upload, out);
+                    result.complete(out);
+                } catch (Throwable t) {
+                    LOGGER.warn("Sync now failed: {}", t.getMessage());
+                    result.complete(SyncNowResult.OFFLINE);
+                } finally {
+                    syncNowRunning.set(false);
+                }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            syncNowRunning.set(false);
+            result.complete(SyncNowResult.OFFLINE);
+        }
+        return result;
+    }
+
+    private PullResult pullAndHandleUpdates(boolean startupPhase, Runnable onAskApprovalToast) {
         try {
             SyncEngine.PullOutcome outcome = syncEngine.pullUpdates(
                     config, secrets, configStore, secretStore, profileStore, keyRegistry, lastEtag
@@ -471,7 +540,7 @@ public final class QloudService {
 
             if (outcome.updatedProfiles().isEmpty()) {
                 LOGGER.info("Sync pull: startup={} updated=0 notModified={}", startupPhase, outcome.notModified());
-                return;
+                return PullResult.NO_CHANGES;
             }
             LocalProfile target = selectTargetProfile(outcome.updatedProfiles());
             String snapshotId = outcome.snapshotIds().get(target.id());
@@ -483,7 +552,7 @@ public final class QloudService {
                         target.id(),
                         snapshotId
                 );
-                return;
+                return PullResult.NO_CHANGES;
             }
             if (!config.autoApplyRemote()) {
                 pendingRemoteUpdate = target;
@@ -495,9 +564,10 @@ public final class QloudService {
                 if (onAskApprovalToast != null) {
                     onAskApprovalToast.run();
                 }
-                return;
+                return PullResult.HANDLED;
             }
-            applyIncomingPassiveUpdate(target, snapshotId, remoteCreatedAt, startupPhase);
+            boolean changed = applyIncomingPassiveUpdate(target, snapshotId, remoteCreatedAt, startupPhase);
+            return changed ? PullResult.HANDLED : PullResult.NO_CHANGES;
         } catch (Exception e) {
             if (startupPhase && !initialSyncReady) {
                 if (!initialPullWarned) {
@@ -508,6 +578,7 @@ public final class QloudService {
             } else {
                 LOGGER.warn("Passive pull check failed: {}", e.getMessage());
             }
+            return PullResult.FAILED;
         }
     }
 
@@ -528,7 +599,7 @@ public final class QloudService {
         return updated.get(0);
     }
 
-    private synchronized void applyIncomingPassiveUpdate(
+    private synchronized boolean applyIncomingPassiveUpdate(
             LocalProfile remoteProfile,
             String remoteSnapshotId,
             Instant remoteCreatedAt,
@@ -544,7 +615,7 @@ public final class QloudService {
                     remoteProfile.id(),
                     remoteSnapshotId
             );
-            return;
+            return false;
         }
 
         PassiveSyncPlanner.PlanResult plan = PassiveSyncPlanner.planRemoteApply(
@@ -604,6 +675,7 @@ public final class QloudService {
         } else if (deferredCount > 0) {
             notifyPassiveToast("Queued " + deferredCount + " setting" + (deferredCount == 1 ? "" : "s") + " for next launch");
         }
+        return nowCount + deferredCount > 0;
     }
 
     private void applyPlannedChanges(

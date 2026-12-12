@@ -65,6 +65,11 @@ public class QloudButton extends AbstractButton {
         this.onPressAction = Objects.requireNonNull(onPressAction, "onPressAction");
     }
 
+    /** Icon-only buttons draw just the centered icon; the message stays for narration and tooltips. */
+    protected boolean iconOnly() {
+        return false;
+    }
+
     protected void triggerPress() {
         clickPulseUntilMs = System.currentTimeMillis() + 120L;
         onPressAction.run();
@@ -149,7 +154,10 @@ public class QloudButton extends AbstractButton {
         int startX = bx + (bw - contentW) / 2;
         int textY = by + (bh - 8) / 2 + yOffset;
 
-        if (hasIcon) {
+        if (hasIcon && iconOnly()) {
+            // Square icon button (e.g. Sync now): the label is kept only for narration/tooltip.
+            canvas.drawTexture(iconNamespace, iconPath, bx + (bw - iconSize) / 2, by + (bh - iconSize) / 2 + yOffset, iconSize, iconSize);
+        } else if (hasIcon) {
             canvas.drawTexture(iconNamespace, iconPath, startX, by + (bh - iconSize) / 2 + yOffset, iconSize, iconSize);
             canvas.drawText(text, startX + iconSize + gap, textY, fg);
         } else {

@@ -108,6 +108,13 @@ public final class McCompat {
         //?}
     }
 
+    /** Hover tooltip; vanilla widget tooltips exist from 1.19.3, so 1.19.2 relies on narration only. */
+    public static void setTooltip(AbstractWidget widget, Component text) {
+        //? if >1.19.2 {
+        widget.setTooltip(net.minecraft.client.gui.components.Tooltip.create(text));
+        //?}
+    }
+
     public static void removeScreenWidgets(Screen screen, Predicate<AbstractWidget> filter) {
         getScreenWidgets(screen).removeIf(filter);
     }

@@ -81,6 +81,29 @@ class OptionsButtonLayoutTest {
                 .intersects(tightBottom.get(0), 4));
     }
 
+    @Test
+    void qloudPlusSyncNowGroupFitsWithoutOverlapAcrossGuiScales1To4() {
+        // "Qloud Settings..." (114 / compact 72) + 8 px gap + 20 px square Sync-now button, placed as one group.
+        int[][] viewports = new int[][]{{1920, 1080}, {960, 540}, {640, 360}, {480, 270}};
+        for (int[] vp : viewports) {
+            int w = vp[0];
+            int h = vp[1];
+            List<OptionsButtonLayout.Rect> existing = typical26xOptionsWidgets(w, h);
+            OptionsButtonLayout.Placement placed = OptionsButtonLayout.choosePlacement(w, h, existing, 142, 100, 20);
+            int mainW = placed.width() - 8 - 20;
+            OptionsButtonLayout.Rect main = new OptionsButtonLayout.Rect(placed.x(), placed.y(), mainW, 20);
+            OptionsButtonLayout.Rect sync = new OptionsButtonLayout.Rect(placed.x() + mainW + 8, placed.y(), 20, 20);
+
+            assertEquals(h - 27, placed.y(), "Group stays on the Done row for " + w + "x" + h);
+            assertTrue(sync.withinScreen(w, h, 6), "Sync button inside viewport " + w + "x" + h);
+            assertFalse(main.intersects(sync, 7), "At least 8 px between the two buttons");
+            for (OptionsButtonLayout.Rect other : existing) {
+                assertFalse(main.intersects(other, 4), "Qloud button overlaps a widget on " + w + "x" + h);
+                assertFalse(sync.intersects(other, 4), "Sync button overlaps a widget on " + w + "x" + h);
+            }
+        }
+    }
+
     private static int screenCenter(int w) {
         return w / 2;
     }
