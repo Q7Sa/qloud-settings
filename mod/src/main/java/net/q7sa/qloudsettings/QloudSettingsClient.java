@@ -1,6 +1,7 @@
 package net.q7sa.qloudsettings;
 
 import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
@@ -31,6 +32,7 @@ public final class QloudSettingsClient implements ClientModInitializer {
 
     private static QloudService service;
     private static boolean firstLaunchShownThisSession;
+    private static volatile boolean pendingFirstLaunchScreen;
 
     @Override
     public void onInitializeClient() {
@@ -115,7 +117,26 @@ public final class QloudSettingsClient implements ClientModInitializer {
                     && !firstLaunchShownThisSession
                     && !service.config().firstLaunchCompleted()) {
                 firstLaunchShownThisSession = true;
-                client.execute(() -> McCompat.setScreen(new QloudFirstLaunchScreen(screen, service)));
+                // Never open a screen from here: the first TitleScreen init runs inside Minecraft's
+                // constructor, and client.execute(...) runs inline on the render thread. On 26.2+
+                // setScreenAndShow renders a frame immediately, before the framerate limiter exists ->
+                // NPE + GPU surface left acquired = game never draws (friend's crash, 2026-12-12).
+                // Open it on the first client tick instead, once the game is fully constructed.
+                pendingFirstLaunchScreen = true;
+            }
+        });
+
+        ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            if (!pendingFirstLaunchScreen) {
+                return;
+            }
+            Screen current = McCompat.getCurrentScreen();
+            if (current instanceof TitleScreen) {
+                pendingFirstLaunchScreen = false;
+                McCompat.setScreen(new QloudFirstLaunchScreen(current, service));
+            } else if (current != null) {
+                // The player already moved on (e.g. a mod opened another screen); don't hijack it.
+                pendingFirstLaunchScreen = false;
             }
         });
     }
