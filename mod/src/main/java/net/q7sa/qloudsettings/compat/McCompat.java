@@ -38,9 +38,11 @@ import java.util.concurrent.atomic.AtomicReference;
 //?}
 
 //? if <=1.20.1 {
-/*import net.minecraft.client.gui.screens.OptionsScreen;*/
+/*import net.minecraft.client.gui.screens.OptionsScreen;
+import net.minecraft.client.gui.screens.OptionsSubScreen;*/
 //?} else {
 import net.minecraft.client.gui.screens.options.OptionsScreen;
+import net.minecraft.client.gui.screens.options.OptionsSubScreen;
 //?}
 
 //? if <26.1 {
@@ -216,13 +218,67 @@ public final class McCompat {
     }
 
     public static void reloadOptionsLive(boolean reloadResourcePacks) {
+        reloadOptionsLive(reloadResourcePacks, null, null);
+    }
+
+    /**
+     * Re-reads options.txt into the running game on the client thread, then rebuilds any open Options
+     * screen so sliders/buttons show the new values. {@code before}/{@code after} run around it on the
+     * client thread (used to mark the reload as Qloud's own, so the save it triggers isn't a "local edit").
+     */
+    public static void reloadOptionsLive(boolean reloadResourcePacks, Runnable before, Runnable after) {
         Minecraft mc = Minecraft.getInstance();
         mc.execute(() -> {
-            mc.options.load();
-            if (reloadResourcePacks) {
-                mc.reloadResourcePacks();
+            if (before != null) {
+                before.run();
+            }
+            try {
+                mc.options.load();
+                if (reloadResourcePacks) {
+                    mc.reloadResourcePacks();
+                }
+                refreshOpenOptionsScreen();
+            } finally {
+                if (after != null) {
+                    after.run();
+                }
             }
         });
+    }
+
+    /** Rebuilds the current screen if it's an Options screen (or sub-screen) so it shows reloaded values. */
+    private static void refreshOpenOptionsScreen() {
+        Screen current = getCurrentScreen();
+        if (current instanceof OptionsScreen || current instanceof OptionsSubScreen) {
+            //? if <26.2 {
+            /*Minecraft.getInstance().setScreen(current);*/
+            //?} else {
+            Minecraft.getInstance().gui.setScreen(current);
+            //?}
+        }
+    }
+
+    /**
+     * Writes the game's in-memory options to options.txt now. Minecraft normally does this only when an
+     * Options screen closes, so anything that reads options.txt (Push, Pull, merges) must call this first.
+     * Must run on the client thread.
+     */
+    public static void saveOptionsNow() {
+        Minecraft.getInstance().options.save();
+    }
+
+    /** {@link #saveOptionsNow()} from any thread; waits up to {@code timeoutMs} for the client thread. */
+    public static void saveOptionsBlocking(long timeoutMs) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.isSameThread()) {
+            saveOptionsNow();
+            return;
+        }
+        try {
+            mc.submit(McCompat::saveOptionsNow).get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (Exception ignored) {
+            // Best effort: if the client thread is busy we merge against what's on disk.
+        }
     }
 
     public static List<ModCompatibilityScanner.InstalledModInfo> getInstalledMods() {

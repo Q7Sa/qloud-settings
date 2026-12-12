@@ -2,6 +2,13 @@
 
 Mod versions only (`mod/gradle.properties` → `mod_version`). Every build handed to anyone gets a new version here first. `-dev` = pre-release test build.
 
+## 0.3.2-dev (2026-12-12)
+
+- **Fixed:** Push sent your *old* settings. Minecraft only writes options.txt when you leave the Options screen, so a FOV change followed by Push on the same screen looked like "already up to date". Push and Pull now save your current settings first.
+- **Fixed:** after a Pull, the open Options screen still showed the old values, and closing it could undo the pull. The screen now refreshes so sliders show the pulled values right away.
+- **Fixed:** an incoming automatic sync could throw away slider changes you hadn't left the screen with yet. They are now saved and merged first.
+- **Fixed:** closing an Options screen without changing anything no longer counts as an edit, which could make your old values win a merge.
+
 ## 0.3.1-dev (2026-12-12)
 
 - **Fixed:** the recovery key couldn't be copied. Click the key (or focus it and press Enter) to copy it. The box highlights on hover and shows "Copied to clipboard" with a check mark for a few seconds.

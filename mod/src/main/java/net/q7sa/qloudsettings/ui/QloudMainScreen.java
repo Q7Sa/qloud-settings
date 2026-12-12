@@ -522,6 +522,7 @@ public final class QloudMainScreen extends AnimatedQloudScreen {
     private void triggerSyncAction(QloudService.SyncAction action) {
         boolean push = action == QloudService.SyncAction.PUSH;
         showBanner(push ? "Pushing your settings..." : "Pulling the newest settings...", QloudTheme.BRAND_SOFT);
+        McCompat.saveOptionsNow();
         service.syncNowAsync(action, null).whenComplete((result, err) -> {
             if (minecraft == null) {
                 return;

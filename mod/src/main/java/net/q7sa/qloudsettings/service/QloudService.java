@@ -105,6 +105,7 @@ public final class QloudService {
     private volatile LocalProfile pendingRemoteUpdate;
     private volatile DeviceListItem pendingJoinDevice;
     private volatile boolean applyingRemoteSettings;
+    private volatile int ownReloadDepth;
     private volatile boolean initialSyncReady;
     private volatile boolean initialPullWarned;
     private volatile int initialPullRetryDelaySec = 10;
@@ -377,15 +378,31 @@ public final class QloudService {
      * and persists {@code lastLocalOptionsEditAt} in {@link ClientConfig} for restart-safe 3-way merge.
      */
     public void onGameOptionsSaved() {
-        if (applyingRemoteSettings || !config.isTrusted() || !initialSyncReady) {
+        if (applyingRemoteSettings || ownReloadDepth > 0 || !config.isTrusted() || !initialSyncReady) {
             return;
         }
         try {
+            // Minecraft saves options.txt every time an Options screen closes, changed or not:
+            // only a real difference from the last synced state counts as a local edit.
+            OptionsDocument current = readCurrentOptions();
+            ScopeOverrides overrides = ScopeOverrides.of(config.scopeOverrides());
+            if (!PassiveSyncPlanner.shouldAutoUpload(current, config.lastSyncedGlobalSettings(), keyRegistry, overrides)) {
+                return;
+            }
             updateConfig(config.withLastLocalOptionsEditAt(Instant.now()));
         } catch (IOException e) {
             LOGGER.debug("Failed to persist lastLocalOptionsEditAt: {}", e.getMessage());
         }
         scheduleDebouncedAutoUpload();
+    }
+
+    // Client-thread markers around Qloud's own options reload (the screen refresh it does saves options).
+    private void beginOwnReload() {
+        ownReloadDepth++;
+    }
+
+    private void endOwnReload() {
+        ownReloadDepth--;
     }
 
     private void scheduleDebouncedAutoUpload() {
@@ -615,6 +632,10 @@ public final class QloudService {
                 );
                 return PullResult.NO_CHANGES;
             }
+            if (!startupPhase) {
+                // Unsaved edits on an open Options screen must count as local before merging.
+                McCompat.saveOptionsBlocking(3_000L);
+            }
             boolean changed = applyIncomingPassiveUpdate(target, snapshotId, remoteCreatedAt, startupPhase);
             return changed ? PullResult.HANDLED : PullResult.NO_CHANGES;
         } catch (Exception e) {
@@ -741,7 +762,7 @@ public final class QloudService {
         applyingRemoteSettings = true;
         try {
             AtomicFileWriter.writeBytes(McCompat.getOptionsFile(), OptionsWriter.writeToBytes(updated));
-            McCompat.reloadOptionsLive(false);
+            McCompat.reloadOptionsLive(false, this::beginOwnReload, this::endOwnReload);
         } finally {
             applyingRemoteSettings = false;
         }
@@ -756,7 +777,7 @@ public final class QloudService {
         applyingRemoteSettings = true;
         try {
             AtomicFileWriter.writeString(McCompat.getOptionsFile(), entry.optionsTxt());
-            McCompat.reloadOptionsLive(false);
+            McCompat.reloadOptionsLive(false, this::beginOwnReload, this::endOwnReload);
         } finally {
             applyingRemoteSettings = false;
         }
@@ -1008,7 +1029,7 @@ public final class QloudService {
         updateConfig(config.withActiveProfileId(profile.id()).withLastSyncedGlobalSettings(globalNow));
         applyingRemoteSettings = true;
         try {
-            McCompat.reloadOptionsLive(needsReload);
+            McCompat.reloadOptionsLive(needsReload, this::beginOwnReload, this::endOwnReload);
         } finally {
             applyingRemoteSettings = false;
         }

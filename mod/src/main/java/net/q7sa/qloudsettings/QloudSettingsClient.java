@@ -151,6 +151,9 @@ public final class QloudSettingsClient implements ClientModInitializer {
             McCompat.setScreen(new QloudMainScreen(optionsScreen, service));
             return;
         }
+        // The FOV slider etc. only reach options.txt when the Options screen closes: save them first,
+        // otherwise Push uploads the old values and Pull merges against stale ones.
+        McCompat.saveOptionsNow();
         setSyncButtonsActive(false);
         service.syncNowAsync(action, askApprovalToast).whenComplete((result, err) -> Minecraft.getInstance().execute(() -> {
             setSyncButtonsActive(true);
